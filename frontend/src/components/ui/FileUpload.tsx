@@ -64,7 +64,7 @@ export default function FileUpload({
 
   return (
     <div className={`flex flex-col gap-1.5 ${className}`}>
-      {label && <span className="text-sm font-medium text-slate-300">{label}</span>}
+      {label && <span className="text-sm font-medium text-text-2">{label}</span>}
 
       {!file ? (
         <div
@@ -78,45 +78,45 @@ export default function FileUpload({
           className={[
             'flex min-h-[132px] cursor-pointer flex-col items-center justify-center gap-2 rounded-xl border-2 border-dashed p-6 text-center transition',
             dragging
-              ? 'border-emerald-400/60 bg-emerald-500/[0.06]'
-              : 'border-white/10 bg-white/[0.02] hover:border-sky-500/40 hover:bg-sky-500/[0.04]',
+              ? 'border-ok/25 bg-ok-soft'
+              : 'border-border-strong bg-surface-0/50 hover:border-accent/30 hover:bg-accent-soft',
           ].join(' ')}
         >
           <Upload
-            className={`h-7 w-7 transition ${dragging ? 'text-emerald-400' : 'text-slate-500'}`}
+            className={`h-7 w-7 transition ${dragging ? 'text-ok' : 'text-text-3'}`}
             strokeWidth={1.75}
           />
-          <p className="text-sm text-slate-400">
-            <span className="font-medium text-sky-400">Clique para selecionar</span> ou arraste aqui
+          <p className="text-sm text-text-2">
+            <span className="font-medium text-accent">Clique para selecionar</span> ou arraste aqui
           </p>
           {accept && (
-            <p className="text-xs text-slate-500">{accept.replace(/,/g, ', ')} · máx. {maxMB} MB</p>
+            <p className="text-xs text-text-3">{accept.replace(/,/g, ', ')} · máx. {maxMB} MB</p>
           )}
         </div>
       ) : (
-        <div className="flex items-center gap-3 rounded-xl border border-white/10 bg-white/[0.03] p-3">
+        <div className="flex items-center gap-3 rounded-xl border border-border-strong bg-surface-0/50 p-3">
           {previewUrl ? (
             // eslint-disable-next-line @next/next/no-img-element
             <img src={previewUrl} alt="preview" className="h-14 w-14 rounded-lg object-cover" />
           ) : (
             <div className="flex h-14 w-14 items-center justify-center rounded-lg bg-white/5">
               {isPdf ? (
-                <FileText className="h-6 w-6 text-rose-400" strokeWidth={1.75} />
+                <FileText className="h-6 w-6 text-alert" strokeWidth={1.75} />
               ) : (
-                <FileIcon className="h-6 w-6 text-slate-400" strokeWidth={1.75} />
+                <FileIcon className="h-6 w-6 text-text-2" strokeWidth={1.75} />
               )}
             </div>
           )}
 
           <div className="min-w-0 flex-1">
-            <p className="truncate text-sm font-medium text-slate-200">{file.name}</p>
-            <p className="text-xs text-slate-500">{formatBytes(file.size)}</p>
+            <p className="truncate text-sm font-medium text-text-1">{file.name}</p>
+            <p className="text-xs text-text-3">{formatBytes(file.size)}</p>
           </div>
 
           <button
             type="button"
             onClick={clear}
-            className="ml-1 flex h-9 w-9 flex-shrink-0 items-center justify-center rounded-lg text-slate-400 transition hover:bg-white/10 hover:text-white"
+            className="ml-1 flex h-9 w-9 flex-shrink-0 items-center justify-center rounded-lg text-text-2 transition hover:bg-white/10 hover:text-text-1"
             aria-label="Remover arquivo"
           >
             <X className="h-4 w-4" strokeWidth={2} />
@@ -132,7 +132,7 @@ export default function FileUpload({
         onChange={(e) => { const f = e.target.files?.[0]; if (f) handleFile(f) }}
       />
 
-      {sizeError && <p className="text-xs text-rose-400">{sizeError}</p>}
+      {sizeError && <p className="text-xs text-alert">{sizeError}</p>}
     </div>
   )
 }

@@ -1,15 +1,18 @@
 import json
 import logging
+import mimetypes
 import re
 import time
 import uuid
 from contextlib import asynccontextmanager
 from pathlib import Path
+from typing import Annotated
 
-from fastapi import FastAPI, HTTPException, Request, status
+from fastapi import Depends, FastAPI, HTTPException, Request, Response, status
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
 from slowapi import _rate_limit_exceeded_handler
+from sqlalchemy.orm import Session
 from slowapi.errors import RateLimitExceeded
 
 from app.api.router import api_router
@@ -17,7 +20,8 @@ from app.config import settings
 from app.core.deps import _extract_token, resolve_user_from_token
 from app.core.limiter import limiter
 from app.db.models import RefreshToken
-from app.db.session import SessionLocal
+from app.db.session import SessionLocal, get_db
+from app.services import storage
 
 
 # ─── CONFIGURA LOGGING ESTRUTURADO ────────────────────────────────────────────
@@ -57,6 +61,11 @@ def _setup_logging() -> None:
         "audit.startup",
         "audit.error",
         "audit.db",
+        "audit.habits",
+        "audit.nutrition",
+        "audit.training",
+        "audit.score",
+        "audit.export",
     )
     for name in audit_loggers:
         log = logging.getLogger(name)
@@ -79,12 +88,16 @@ async def lifespan(app: FastAPI):
     upload_path = Path(settings.UPLOAD_DIR).resolve()
     upload_path.mkdir(parents=True, exist_ok=True)
 
+    # configuração de storage inválida derruba o startup em vez de falhar no primeiro upload
+    storage_backend = storage.get_storage()
+
     startup_log = logging.getLogger("audit.startup")
     startup_log.setLevel(logging.INFO)
     startup_log.info({
         "event": "app_started",
         "env": settings.APP_ENV,
         "upload_dir": str(upload_path),
+        "storage_backend": storage_backend.name,
         "allowed_origins": settings.ALLOWED_ORIGINS,
     })
 
@@ -104,6 +117,19 @@ async def lifespan(app: FastAPI):
     except Exception as exc:
         startup_log.warning({"event": "refresh_token_cleanup_error", "error": str(exc)})
 
+    # semeia o catálogo clínico e normaliza exames antigos; idempotente a cada startup
+    try:
+        from app.services import biomarker_catalog
+        db = SessionLocal()
+        try:
+            seeded = biomarker_catalog.seed_catalog(db)
+            backfilled = biomarker_catalog.backfill_all(db)
+        finally:
+            db.close()
+        startup_log.info({"event": "biomarker_catalog_ready", **seeded, **backfilled})
+    except Exception as exc:
+        startup_log.warning({"event": "biomarker_catalog_startup_error", "error": str(exc)})
+
     yield
 
     startup_log.info({"event": "app_shutdown"})
@@ -113,7 +139,7 @@ async def lifespan(app: FastAPI):
 
 app = FastAPI(
     title="Sistema Saúde API",
-    version="1.0.0",
+    version="4.0.0",
     docs_url="/docs" if settings.APP_ENV != "production" else None,
     redoc_url="/redoc" if settings.APP_ENV != "production" else None,
     lifespan=lifespan,
@@ -175,16 +201,20 @@ app.include_router(api_router)
 # ─── ARQUIVOS DE UPLOAD — ENDPOINT AUTENTICADO ───────────────────────────────
 # SEGURANÇA: NÃO usar StaticFiles para uploads — requer autenticação e IDOR check
 
-@app.get("/uploads/{subfolder}/{filename}", tags=["uploads"])
+@app.get("/uploads/{subfolder:path}/{filename}", tags=["uploads"])
 def serve_upload(
     subfolder: str,
     filename: str,
     request: Request,
+    db: Annotated[Session, Depends(get_db)],
 ):
     """
     Serve arquivos de upload com verificação de propriedade.
     O path é no formato /uploads/<tipo>/<user_id>/<filename>
     ex: /uploads/physical/7/abc123.jpg
+
+    Com STORAGE_BACKEND=s3 a resposta é um redirect 307 para uma url assinada de curta
+    duração, emitida só depois das mesmas checagens de autenticação e propriedade.
     """
     # valida que subfolder e filename não contenham path traversal
     if ".." in subfolder or ".." in filename:
@@ -193,6 +223,12 @@ def serve_upload(
         raise HTTPException(status_code=400, detail="caminho inválido")
     if not re.match(r"^[a-zA-Z0-9_\-\.]+$", filename):
         raise HTTPException(status_code=400, detail="nome de arquivo inválido")
+
+    # o caminho precisa ter exatamente <tipo>/<user_id>: sem o dono no caminho não há como autorizar
+    parts = subfolder.split("/")
+    if len(parts) != 2 or not parts[1].isdigit():
+        raise HTTPException(status_code=400, detail="caminho de usuário inválido")
+    file_owner_id = int(parts[1])
 
     # S-1: reaproveita a mesma extração/validação de token usada nas rotas protegidas (core/deps)
     # <img> e <Image> enviam o cookie automaticamente para same-site requests
@@ -204,37 +240,49 @@ def serve_upload(
             headers={"WWW-Authenticate": "Bearer"},
         )
 
-    db = SessionLocal()
+    user = resolve_user_from_token(jwt_token, db)
+    # verifica que o arquivo pertence ao usuário autenticado
+    if file_owner_id != user.id and not user.is_superadmin:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="acesso negado")
+    user_id = user.id
+
+    relative = f"{subfolder}/{filename}"
+    backend = storage.get_storage()
+    audit = logging.getLogger("audit.storage")
+
     try:
-        user = resolve_user_from_token(jwt_token, db)
+        if not backend.exists(relative):
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="arquivo não encontrado")
 
-        # verifica que o arquivo pertence ao usuário autenticado
-        # subfolder tem formato "physical/{user_id}" ou "clinical/{user_id}"
-        parts = subfolder.split("/")
-        if len(parts) >= 2:
-            try:
-                file_owner_id = int(parts[-1])
-                if file_owner_id != user.id and not user.is_superadmin:
-                    raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="acesso negado")
-            except ValueError:
-                raise HTTPException(status_code=400, detail="caminho de usuário inválido")
-    finally:
-        db.close()
+        signed_url = backend.presigned_url(relative)
+        if signed_url:
+            audit.info({"event": "upload_presigned", "backend": backend.name, "path": relative, "user_id": user_id})
+            # no-store: a url assinada expira e não pode ficar em cache do navegador ou do service worker
+            return RedirectResponse(
+                url=signed_url,
+                status_code=status.HTTP_307_TEMPORARY_REDIRECT,
+                headers={"Cache-Control": "no-store"},
+            )
 
-    upload_path = Path(settings.UPLOAD_DIR).resolve()
-    file_path = upload_path / subfolder / filename
+        cache_headers = {"Cache-Control": "private, max-age=300"}
+        if isinstance(backend, storage.LocalStorage):
+            return FileResponse(backend.path_for(relative), headers=cache_headers)
 
-    # garante que o path final está dentro do diretório de uploads (path traversal)
-    try:
-        file_path.resolve().relative_to(upload_path)
+        # backend remoto sem url assinada: devolve o conteúdo pelo próprio processo
+        media_type = mimetypes.guess_type(filename)[0] or "application/octet-stream"
+        return Response(content=backend.read(relative), media_type=media_type, headers=cache_headers)
+
+    except HTTPException:
+        raise
     except ValueError:
+        # caminho resolvido fora do diretório de uploads
         raise HTTPException(status_code=400, detail="caminho inválido")
-
-    if not file_path.exists():
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="arquivo não encontrado")
-
-    return FileResponse(file_path)
-
+    except Exception as exc:
+        audit.error({"event": "upload_serve_error", "backend": backend.name, "path": relative, "error": str(exc)})
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="erro ao acessar arquivo",
+        )
 
 # ─── HEALTHCHECK ─────────────────────────────────────────────────────────────
 

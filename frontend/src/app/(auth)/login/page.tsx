@@ -65,17 +65,17 @@ function LoginForm() {
 
   return (
     <div className="w-full max-w-sm">
-      <div className="rounded-2xl border border-white/10 bg-slate-900/80 shadow-2xl backdrop-blur-xl px-8 py-10 space-y-6">
+      <div className="rounded-card border border-border-strong bg-surface-1 shadow-2xl backdrop-blur-xl px-8 py-10 space-y-6">
 
         {/* cabeçalho */}
         <div className="flex flex-col items-center gap-2 text-center">
-          <div className="flex h-12 w-12 items-center justify-center rounded-xl bg-gradient-to-br from-emerald-400 to-sky-500 text-slate-950 shadow">
+          <div className="flex h-12 w-12 items-center justify-center rounded-xl bg-accent text-on-accent">
             <Activity className="h-6 w-6" strokeWidth={2.5} />
           </div>
-          <h1 className="text-xl font-bold text-white">
+          <h1 className="text-xl font-bold text-text-1">
             {requiresTotp ? 'Autenticação em 2 Etapas' : 'Bem-vindo de volta'}
           </h1>
-          <p className="text-sm text-slate-400">
+          <p className="text-sm text-text-2">
             {requiresTotp
               ? 'Digite o código de 6 dígitos gerado pelo seu aplicativo autenticador.'
               : 'Acesse seu painel de saúde'}
@@ -109,7 +109,7 @@ function LoginForm() {
                   <button
                     type="button"
                     onClick={() => setShowPassword((v) => !v)}
-                    className="text-slate-500 hover:text-slate-300 transition"
+                    className="text-text-3 hover:text-text-2 transition"
                     aria-label={showPassword ? 'Ocultar senha' : 'Mostrar senha'}
                   >
                     <EyeIcon open={showPassword} />
@@ -136,7 +136,7 @@ function LoginForm() {
           {error && (
             <div
               role="alert"
-              className="rounded-lg border border-rose-500/20 bg-rose-500/10 px-4 py-3 text-sm text-rose-300"
+              className="rounded-lg border border-alert/25 bg-alert-soft px-4 py-3 text-sm text-alert"
             >
               {error}
             </div>
@@ -150,7 +150,7 @@ function LoginForm() {
             <button
               type="button"
               onClick={handleBackToCredentials}
-              className="w-full text-center text-xs text-slate-400 hover:text-slate-200 transition pt-1"
+              className="w-full text-center text-xs text-text-2 hover:text-text-1 transition pt-1"
             >
               ← Voltar para login com senha
             </button>
@@ -158,9 +158,9 @@ function LoginForm() {
         </form>
 
         {!requiresTotp && (
-          <p className="text-center text-sm text-slate-400">
+          <p className="text-center text-sm text-text-2">
             Não tem conta?{' '}
-            <Link href="/register" className="font-medium text-sky-400 transition hover:text-sky-300">
+            <Link href="/register" className="font-medium text-accent transition hover:text-accent">
               Criar conta
             </Link>
           </p>
@@ -177,7 +177,7 @@ export default function LoginPage() {
     <Suspense
       fallback={
         <div className="flex min-h-[60vh] items-center justify-center">
-          <Spinner size="lg" className="text-sky-400" />
+          <Spinner size="lg" className="text-accent" />
         </div>
       }
     >

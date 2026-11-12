@@ -18,7 +18,7 @@ router = APIRouter(prefix="/physical", tags=["physical"])
 
 
 # M-9: tarefa de background — executa análise de IA e atualiza o registro no banco
-def _run_ai_analysis(record_id: int, user_id: int, absolute_photo_path: str) -> None:
+def _run_ai_analysis(record_id: int, user_id: int, photo_path: str) -> None:
     """
     Executa a análise de IA em background e salva o resultado no registro.
 
@@ -27,7 +27,9 @@ def _run_ai_analysis(record_id: int, user_id: int, absolute_photo_path: str) -> 
     """
     db = SessionLocal()
     try:
-        ai_result = ai_factory.analyze_physical_photo(user_id, absolute_photo_path, db)
+        # a foto é resolvida dentro da tarefa: com s3 o temporário só existe enquanto a análise roda
+        with storage.local_copy(photo_path) as absolute:
+            ai_result = ai_factory.analyze_physical_photo(user_id, str(absolute), db)
         if ai_result:
             record = db.query(PhysicalEvolution).filter(PhysicalEvolution.id == record_id).first()
             if record:
@@ -154,8 +156,7 @@ def create_physical(
 
         # M-9: agenda análise de IA em background (não bloqueia a resposta HTTP)
         if photo_path:
-            absolute = str(storage.abs_path(photo_path))
-            background_tasks.add_task(_run_ai_analysis, record.id, current_user.id, absolute)
+            background_tasks.add_task(_run_ai_analysis, record.id, current_user.id, photo_path)
             logger.info({
                 "event": "ai_analysis_queued",
                 "record_id": record.id,

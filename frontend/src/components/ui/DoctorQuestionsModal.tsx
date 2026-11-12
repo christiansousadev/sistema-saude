@@ -1,157 +1,137 @@
 'use client'
 
 import { useEffect, useState } from 'react'
-import {
-  AlertTriangle,
-  Check,
-  ClipboardCopy,
-  HelpCircle,
-  Stethoscope,
-  X,
-} from 'lucide-react'
+import { AlertTriangle, Check, ClipboardCopy, RotateCw, Stethoscope } from 'lucide-react'
 
+import { extractErrorMessage } from '@/lib/api'
 import { getDoctorQuestions } from '@/lib/services/assistantService'
 import type { DoctorQuestionsResponse } from '@/types'
 import Button from '@/components/ui/Button'
-import Spinner from '@/components/ui/Spinner'
+import Modal from '@/components/ui/Modal'
+import { ListSkeleton } from '@/components/ui/Skeleton'
 
 interface DoctorQuestionsModalProps {
   isOpen: boolean
   onClose: () => void
 }
 
+// LISTA PERGUNTAS PARA A CONSULTA A PARTIR DOS EXAMES E MEDICAMENTOS DO USUARIO
 export default function DoctorQuestionsModal({ isOpen, onClose }: DoctorQuestionsModalProps) {
   const [data, setData] = useState<DoctorQuestionsResponse | null>(null)
   const [loading, setLoading] = useState(false)
+  const [error, setError] = useState<string | null>(null)
   const [copied, setCopied] = useState(false)
+  const [attempt, setAttempt] = useState(0)
 
   useEffect(() => {
-    if (isOpen) {
-      setLoading(true)
-      getDoctorQuestions()
-        .then((res) => setData(res))
-        .catch(() => setData(null))
-        .finally(() => setLoading(false))
+    if (!isOpen) return
+    let isMounted = true
+    setLoading(true)
+    setError(null)
+    getDoctorQuestions()
+      .then((res) => isMounted && setData(res))
+      .catch((err) => {
+        console.error('[doctor-questions] falha ao gerar perguntas', err)
+        if (isMounted) setError(extractErrorMessage(err))
+      })
+      .finally(() => isMounted && setLoading(false))
+    return () => {
+      isMounted = false
     }
-  }, [isOpen])
+  }, [isOpen, attempt])
 
-  if (!isOpen) return null
-
-  function copyQuestions() {
+  async function copyQuestions() {
     if (!data?.questions?.length) return
     const text = [
-      '📋 Minhas perguntas para a consulta médica:',
+      'Perguntas para a consulta médica:',
       '',
       ...data.questions.map((q, i) => `${i + 1}. ${q}`),
-      '',
-      'Gerado pelo Sistema Saúde',
     ].join('\n')
 
-    navigator.clipboard.writeText(text)
-    setCopied(true)
-    setTimeout(() => setCopied(false), 2500)
+    try {
+      await navigator.clipboard.writeText(text)
+      setCopied(true)
+      setTimeout(() => setCopied(false), 2500)
+    } catch (err) {
+      // a área de transferência exige https ou localhost
+      console.error('[doctor-questions] falha ao copiar', err)
+      setError('Não foi possível copiar automaticamente. Selecione o texto e copie manualmente.')
+    }
   }
 
+  const hasQuestions = Boolean(data?.questions.length)
+
   return (
-    <div
-      role="dialog"
-      aria-modal="true"
-      aria-label="Perguntas para consulta médica"
-      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/85 backdrop-blur-md p-4 overflow-y-auto"
-    >
-      <div className="relative w-full max-w-xl rounded-3xl border border-white/10 bg-slate-900 p-6 shadow-2xl space-y-5 my-auto">
-        {/* cabeçalho */}
-        <div className="flex items-center justify-between border-b border-white/[0.06] pb-4">
-          <div className="flex items-center gap-2.5">
-            <span className="flex h-9 w-9 items-center justify-center rounded-xl bg-emerald-500/10 text-emerald-400 ring-1 ring-emerald-500/20">
-              <Stethoscope className="h-5 w-5" />
-            </span>
-            <div>
-              <h2 className="text-base font-bold text-white">
-                Preparação para Consulta Médica
-              </h2>
-              <p className="text-xs text-slate-400">
-                Perguntas embasadas nos seus exames recentes
-              </p>
-            </div>
-          </div>
-          <button
-            onClick={onClose}
-            aria-label="Fechar"
-            className="rounded-xl p-2 text-slate-400 transition hover:bg-white/10 hover:text-white"
-          >
-            <X className="h-5 w-5" strokeWidth={2} />
-          </button>
-        </div>
-
-        {loading ? (
-          <div className="flex flex-col items-center justify-center py-12 gap-3">
-            <Spinner size="md" className="text-emerald-400" />
-            <p className="text-xs text-slate-400">Analisando seus exames e formulando dúvidas...</p>
-          </div>
-        ) : !data || data.questions.length === 0 ? (
-          <div className="p-6 text-center text-slate-400 text-sm">
-            Nenhuma pergunta disponível no momento.
-          </div>
-        ) : (
+    <Modal
+      open={isOpen}
+      onClose={onClose}
+      title="Preparação para a consulta"
+      description="Perguntas baseadas nos seus exames recentes e medicamentos em uso."
+      icon={Stethoscope}
+      size="md"
+      footer={
+        hasQuestions && !loading ? (
           <>
-            {/* biomarcadores alterados identificados */}
-            {data.abnormal_markers_found.length > 0 && (
-              <div className="flex flex-wrap items-center gap-1.5 rounded-xl border border-amber-500/20 bg-amber-500/10 p-3 text-xs text-amber-300">
-                <AlertTriangle className="h-4 w-4 flex-shrink-0" />
-                <span className="font-semibold">Alterações detectadas:</span>
-                <span>{data.abnormal_markers_found.join(', ')}</span>
-              </div>
-            )}
-
-            {/* lista de perguntas */}
-            <div className="space-y-3">
-              {data.questions.map((question, i) => (
-                <div
-                  key={i}
-                  className="flex items-start gap-3 rounded-2xl border border-white/[0.06] bg-white/[0.02] p-4 text-xs text-slate-200"
-                >
-                  <span className="flex h-5 w-5 flex-shrink-0 items-center justify-center rounded-full bg-emerald-500/20 text-emerald-400 font-bold text-[10px]">
-                    {i + 1}
-                  </span>
-                  <p className="leading-relaxed">{question}</p>
-                </div>
-              ))}
-            </div>
-
-            {/* aviso de rodapé */}
-            <p className="text-[11px] text-slate-500 italic">
-              {data.disclaimer}
-            </p>
-
-            {/* ações */}
-            <div className="flex justify-between items-center pt-2 border-t border-white/[0.06]">
-              <Button
-                variant="secondary"
-                size="sm"
-                onClick={copyQuestions}
-                className="gap-1.5"
-              >
-                {copied ? (
-                  <>
-                    <Check className="h-3.5 w-3.5 text-emerald-400" />
-                    Copiado para a área de transferência!
-                  </>
-                ) : (
-                  <>
-                    <ClipboardCopy className="h-3.5 w-3.5" />
-                    Copiar perguntas
-                  </>
-                )}
-              </Button>
-
-              <Button variant="primary" size="sm" onClick={onClose}>
-                Concluir
-              </Button>
-            </div>
+            <Button variant="secondary" size="sm" onClick={copyQuestions}>
+              {copied ? (
+                <Check className="h-3.5 w-3.5 text-ok" aria-hidden="true" />
+              ) : (
+                <ClipboardCopy className="h-3.5 w-3.5" aria-hidden="true" />
+              )}
+              {copied ? 'Copiado' : 'Copiar perguntas'}
+            </Button>
+            <Button size="sm" onClick={onClose}>
+              Concluir
+            </Button>
           </>
-        )}
-      </div>
-    </div>
+        ) : undefined
+      }
+    >
+      {loading ? (
+        <div aria-busy="true" aria-label="Gerando perguntas">
+          <ListSkeleton rows={4} rowClassName="h-14" />
+        </div>
+      ) : error && !data ? (
+        <div className="flex flex-col items-center gap-3 py-8 text-center" role="alert">
+          <p className="text-sm text-text-2">{error}</p>
+          <Button variant="secondary" size="sm" onClick={() => setAttempt((n) => n + 1)}>
+            <RotateCw className="h-3.5 w-3.5" aria-hidden="true" />
+            Tentar novamente
+          </Button>
+        </div>
+      ) : !hasQuestions ? (
+        <p className="py-8 text-center text-sm text-text-3">
+          Nenhuma pergunta sugerida no momento. Elas aparecem quando há exames validados.
+        </p>
+      ) : (
+        <div className="space-y-4">
+          {data!.abnormal_markers_found.length > 0 && (
+            <p className="flex flex-wrap items-start gap-1.5 rounded-control border border-warn/25 bg-warn-soft px-3 py-2.5 text-xs text-warn">
+              <AlertTriangle className="mt-px h-3.5 w-3.5 flex-shrink-0" aria-hidden="true" />
+              <span className="font-medium">Fora da faixa:</span>
+              <span className="text-text-2">{data!.abnormal_markers_found.join(', ')}</span>
+            </p>
+          )}
+
+          <ol className="divide-y divide-border-subtle rounded-control border border-border-subtle bg-surface-2">
+            {data!.questions.map((question, index) => (
+              <li key={question} className="flex items-start gap-3 px-4 py-3 text-sm text-text-1">
+                <span className="metric mt-px flex h-5 w-5 flex-shrink-0 items-center justify-center rounded-full border border-accent/30 text-[10px] font-semibold text-accent">
+                  {index + 1}
+                </span>
+                <span className="leading-relaxed">{question}</span>
+              </li>
+            ))}
+          </ol>
+
+          {error && (
+            <p className="text-xs text-warn" role="status">
+              {error}
+            </p>
+          )}
+          <p className="text-[11px] text-text-3">{data!.disclaimer}</p>
+        </div>
+      )}
+    </Modal>
   )
 }

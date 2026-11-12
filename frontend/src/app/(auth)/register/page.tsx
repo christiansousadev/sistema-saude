@@ -1,6 +1,7 @@
 'use client'
 
 import { type FormEvent, useMemo, useState } from 'react'
+import { toLocalIsoDate } from '@/lib/dates'
 import Link from 'next/link'
 import { Activity } from 'lucide-react'
 
@@ -58,12 +59,12 @@ export default function RegisterPage() {
   const [loading, setLoading] = useState(false)
 
   // limite máximo para data de nascimento = hoje
-  const maxBirthDate = useMemo(() => new Date().toISOString().split('T')[0], [])
+  const maxBirthDate = useMemo(() => toLocalIsoDate(), [])
   // mínimo: 120 anos atrás
   const minBirthDate = useMemo(() => {
     const d = new Date()
     d.setFullYear(d.getFullYear() - 120)
-    return d.toISOString().split('T')[0]
+    return toLocalIsoDate(d)
   }, [])
 
   const set = (key: keyof FormState) => (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -117,15 +118,15 @@ export default function RegisterPage() {
 
   return (
     <div className="w-full max-w-sm">
-      <div className="rounded-2xl border border-white/10 bg-slate-900/80 shadow-2xl backdrop-blur-xl px-8 py-10 space-y-6">
+      <div className="rounded-card border border-border-strong bg-surface-1 shadow-2xl backdrop-blur-xl px-8 py-10 space-y-6">
 
         {/* cabeçalho */}
         <div className="flex flex-col items-center gap-2 text-center">
-          <div className="flex h-12 w-12 items-center justify-center rounded-xl bg-gradient-to-br from-emerald-400 to-sky-500 text-slate-950 shadow">
+          <div className="flex h-12 w-12 items-center justify-center rounded-xl bg-accent text-on-accent">
             <Activity className="h-6 w-6" strokeWidth={2.5} />
           </div>
-          <h1 className="text-xl font-bold text-white">Criar conta</h1>
-          <p className="text-sm text-slate-400">Comece a acompanhar sua saúde hoje</p>
+          <h1 className="text-xl font-bold text-text-1">Criar conta</h1>
+          <p className="text-sm text-text-2">Comece a acompanhar sua saúde hoje</p>
         </div>
 
         {/* formulário */}
@@ -165,7 +166,7 @@ export default function RegisterPage() {
               <button
                 type="button"
                 onClick={() => setShowPassword((v) => !v)}
-                className="text-slate-500 hover:text-slate-300 transition"
+                className="text-text-3 hover:text-text-2 transition"
                 aria-label={showPassword ? 'Ocultar senha' : 'Mostrar senha'}
               >
                 <EyeIcon open={showPassword} />
@@ -187,7 +188,7 @@ export default function RegisterPage() {
           {/* divisor de dados físicos */}
           <div className="flex items-center gap-3 pt-1">
             <div className="h-px flex-1 bg-white/10" />
-            <span className="text-xs text-slate-500">dados físicos</span>
+            <span className="text-xs text-text-3">dados físicos</span>
             <div className="h-px flex-1 bg-white/10" />
           </div>
 
@@ -219,7 +220,7 @@ export default function RegisterPage() {
           {error && (
             <div
               role="alert"
-              className="rounded-lg border border-rose-500/20 bg-rose-500/10 px-4 py-3 text-sm text-rose-300"
+              className="rounded-lg border border-alert/25 bg-alert-soft px-4 py-3 text-sm text-alert"
             >
               {error}
             </div>
@@ -230,9 +231,9 @@ export default function RegisterPage() {
           </Button>
         </form>
 
-        <p className="text-center text-sm text-slate-400">
+        <p className="text-center text-sm text-text-2">
           Já tem conta?{' '}
-          <Link href="/login" className="font-medium text-sky-400 transition hover:text-sky-300">
+          <Link href="/login" className="font-medium text-accent transition hover:text-accent">
             Entrar
           </Link>
         </p>

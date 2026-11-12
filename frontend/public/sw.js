@@ -1,10 +1,11 @@
 // service worker para cache offline e notificacoes push pwa
-const CACHE_NAME = 'sistema-saude-v1'
+const CACHE_NAME = 'sistema-saude-v3'
 const STATIC_ASSETS = [
   '/',
   '/manifest.json',
-  '/globe.svg',
-  '/file.svg'
+  '/icon-192',
+  '/icon-512',
+  '/apple-icon'
 ]
 
 // INSTALA SERVICE WORKER E PRE-ARMAZENA SHELL BASICO
@@ -38,6 +39,12 @@ self.addEventListener('activate', (event) => {
 // INTERCEPTA REQUISICOES COM ESTRATEGIA HIBRIDA
 self.addEventListener('fetch', (event) => {
   const url = new URL(event.request.url)
+
+  // outras origens (api, storage) e uploads autenticados nunca passam pelo cache:
+  // fotos e laudos sao privados e as urls assinadas expiram
+  if (url.origin !== self.location.origin || url.pathname.startsWith('/uploads')) {
+    return
+  }
 
   // chamadas de api e auth sempre usam a rede diretamente
   if (url.pathname.startsWith('/api') || url.pathname.startsWith('/auth')) {
@@ -91,8 +98,8 @@ self.addEventListener('push', (event) => {
 
   const options = {
     body: data.body,
-    icon: '/globe.svg',
-    badge: '/globe.svg',
+    icon: '/icon-192',
+    badge: '/icon-192',
     vibrate: [100, 50, 100],
     data: {
       url: data.url || '/dashboard'

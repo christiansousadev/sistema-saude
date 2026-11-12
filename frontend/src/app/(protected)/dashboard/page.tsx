@@ -1,27 +1,31 @@
 'use client'
 
-import { useEffect, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import Link from 'next/link'
 import dynamic from 'next/dynamic'
 import {
   Activity,
-  ArrowRight,
+  FilePlus2,
   FileText,
   FlaskConical,
   Scale,
   Share2,
   Sparkles,
   Stethoscope,
+  type LucideIcon,
 } from 'lucide-react'
 
 import { useAuth } from '@/contexts/AuthContext'
 import { extractErrorMessage } from '@/lib/api'
-import { calcImc, formatDate, imcBarPct, imcCategory } from '@/lib/utils'
-import { calculateHealthScore } from '@/lib/healthScore'
+import { calcImc, formatDate, imcCategory } from '@/lib/utils'
+import { TONE_CLASSES, formatNumber, markerStatusTone, type StatusTone } from '@/lib/telemetry'
 import * as physicalService from '@/lib/services/physicalService'
 import * as clinicalService from '@/lib/services/clinicalService'
-import type { ClinicalResponse, PhysicalResponse } from '@/types'
-import { Skeleton } from '@/components/ui/Skeleton'
+import * as scoreService from '@/lib/services/scoreService'
+import type { ClinicalMarker, ClinicalResponse, PhysicalResponse, VitalityScore } from '@/types'
+import { ChartSkeleton, ListSkeleton, Skeleton, TelemetryCardSkeleton } from '@/components/ui/Skeleton'
+import EmptyState from '@/components/ui/EmptyState'
+import TelemetryCard from '@/components/ui/TelemetryCard'
 import MetabolicCard from '@/components/ui/MetabolicCard'
 import HealthAssistantModal from '@/components/ui/HealthAssistantModal'
 import HealthScoreRing from '@/components/ui/HealthScoreRing'
@@ -34,132 +38,91 @@ import DoctorShareModal from '@/components/ui/DoctorShareModal'
 // recharts é pesado, carrega só no cliente e fora do bundle inicial do dashboard
 const ImcWeightChart = dynamic(() => import('@/components/charts/ImcWeightChart'), {
   ssr: false,
-  loading: () => <Skeleton className="h-64 w-full rounded-2xl" />,
+  loading: () => <Skeleton className="h-[280px] w-full rounded-xl" />,
 })
 const CholesterolChart = dynamic(() => import('@/components/charts/CholesterolChart'), {
   ssr: false,
-  loading: () => <Skeleton className="h-64 w-full rounded-2xl" />,
+  loading: () => <Skeleton className="h-[280px] w-full rounded-xl" />,
 })
 
-// ─── sub-componentes ─────────────────────────────────────────────────────────
+const IMC_RANGE = { min: 18.5, max: 24.9 }
+const CARD = 'rounded-card border border-border-subtle bg-surface-1'
 
 function SectionLabel({ children }: { children: React.ReactNode }) {
-  return (
-    <h2 className="mb-3 text-xs font-semibold uppercase tracking-wider text-slate-500">
-      {children}
-    </h2>
-  )
+  return <h2 className="eyebrow">{children}</h2>
 }
 
-function MetricCard({
-  label,
-  value,
-  unit,
-  sub,
-  subColor,
-  subBg,
-  subBorder,
+// ATALHO DA PRIMEIRA DOBRA: LINK OU BOTAO COM A MESMA APARENCIA
+function QuickAction({
   icon: Icon,
-  iconColor,
+  label,
   href,
+  onClick,
 }: {
+  icon: LucideIcon
   label: string
-  value: string
-  unit?: string
-  sub?: string
-  subColor?: string
-  subBg?: string
-  subBorder?: string
-  icon: typeof Activity
-  iconColor?: string
-  href: string
+  href?: string
+  onClick?: () => void
 }) {
+  const classes =
+    'flex min-h-11 flex-shrink-0 items-center gap-2 rounded-control border border-border-subtle bg-surface-1 px-3.5 text-xs font-medium text-text-2 transition-colors duration-150 hover:border-border-strong hover:bg-surface-2 hover:text-text-1'
+  const content = (
+    <>
+      <Icon className="h-4 w-4 text-accent" strokeWidth={2} aria-hidden="true" />
+      {label}
+    </>
+  )
+
+  if (href) {
+    return (
+      <Link href={href} className={classes}>
+        {content}
+      </Link>
+    )
+  }
   return (
-    <Link
-      href={href}
-      className="group flex flex-col gap-3 rounded-2xl border border-white/[0.06] bg-slate-900/60 p-5 shadow-sm transition hover:border-white/[0.12]"
-    >
-      <div className="flex items-start justify-between">
-        <span className="text-xs font-medium uppercase tracking-wider text-slate-500">{label}</span>
-        <span className={`flex h-8 w-8 items-center justify-center rounded-lg bg-white/[0.04] ${iconColor ?? 'text-slate-500'}`}>
-          <Icon className="h-4 w-4" strokeWidth={2} />
-        </span>
-      </div>
-      <div className="flex items-end gap-1">
-        <span className="text-3xl font-bold tracking-tight text-white">{value}</span>
-        {unit && <span className="mb-1 text-sm text-slate-500">{unit}</span>}
-      </div>
-      {sub && (
-        <span
-          className={`inline-block w-fit rounded-full border px-2.5 py-0.5 text-xs font-medium ${subBg ?? 'bg-white/5'} ${subColor ?? 'text-slate-400'} ${subBorder ?? 'border-white/10'}`}
-        >
-          {sub}
-        </span>
-      )}
-    </Link>
+    <button type="button" onClick={onClick} className={classes}>
+      {content}
+    </button>
   )
 }
 
-function ImcScale({ imc }: { imc: number }) {
-  const pct = imcBarPct(imc)
-  return (
-    <div className="space-y-1.5">
-      <div className="relative h-2.5 overflow-visible rounded-full">
-        <div className="flex h-full overflow-hidden rounded-full">
-          <div className="w-[14%] bg-sky-500/40" title="Abaixo do peso" />
-          <div className="w-[26%] bg-emerald-500/50" title="Peso ideal" />
-          <div className="w-[20%] bg-amber-500/50" title="Sobrepeso" />
-          <div className="w-[40%] bg-rose-500/40" title="Obesidade" />
-        </div>
-        <div
-          className="absolute -top-1 h-4 w-1 rounded-full bg-white shadow-[0_0_0_3px_rgba(2,6,23,0.8)]"
-          style={{ left: `${pct}%`, transform: 'translateX(-50%)' }}
-        />
-      </div>
-      <div className="flex justify-between text-[10px] text-slate-500">
-        <span>15</span>
-        <span>18.5</span>
-        <span>25</span>
-        <span>30</span>
-        <span>40+</span>
-      </div>
-    </div>
-  )
-}
+// RESUME O ULTIMO LAUDO EM CONTAGEM DE ALTERADOS E TOM DE STATUS
+function clinicalStatus(tests: ClinicalResponse[]): {
+  tone: StatusTone
+  label: string
+  abnormal: number | null
+} {
+  if (!tests.length) return { tone: 'none', label: 'Sem exames', abnormal: null }
 
-type SemaphoreStatus = 'sem_dados' | 'pendente' | 'normal' | 'atencao' | 'critico'
-
-// classes literais, nunca construídas em runtime: o compilador do tailwind só
-// gera css para classes que aparecem escritas por extenso no código-fonte
-const SEMAPHORE_STYLES: Record<SemaphoreStatus, { dot: string; ring: string; text: string }> = {
-  sem_dados: { dot: 'bg-slate-500', ring: 'ring-slate-500/20', text: 'text-slate-400' },
-  pendente: { dot: 'bg-amber-400', ring: 'ring-amber-400/20', text: 'text-amber-300' },
-  normal: { dot: 'bg-emerald-400', ring: 'ring-emerald-400/20', text: 'text-emerald-300' },
-  atencao: { dot: 'bg-amber-400', ring: 'ring-amber-400/20', text: 'text-amber-300' },
-  critico: { dot: 'bg-rose-400', ring: 'ring-rose-400/20', text: 'text-rose-300' },
-}
-
-function clinicalStatus(tests: ClinicalResponse[]): { status: SemaphoreStatus; label: string } {
-  if (!tests.length) return { status: 'sem_dados', label: 'Sem exames' }
-
-  const latest = tests[0]
-  const markers = latest.extracted_data?.markers as Array<{ status: string | null }> | undefined
-
-  if (!markers?.length) return { status: 'pendente', label: 'Dados pendentes' }
+  const markers = tests[0].extracted_data?.markers as ClinicalMarker[] | undefined
+  if (!markers?.length) return { tone: 'warn', label: 'Dados pendentes', abnormal: null }
 
   const abnormal = markers.filter((m) => m.status === 'alto' || m.status === 'baixo').length
-  if (!abnormal) return { status: 'normal', label: 'Tudo normal' }
-  if (abnormal <= 2) return { status: 'atencao', label: `${abnormal} alterado(s)` }
-  return { status: 'critico', label: `${abnormal} alterados` }
+  if (!abnormal) return { tone: 'ok', label: 'Tudo normal', abnormal }
+  if (abnormal <= 2) return { tone: 'warn', label: 'Atenção', abnormal }
+  return { tone: 'alert', label: 'Fora da faixa', abnormal }
 }
 
-// ─── página principal ─────────────────────────────────────────────────────────
+// EXTRAI A SERIE CRONOLOGICA DE UM CAMPO NUMERICO DAS MEDICOES
+function seriesOf(records: PhysicalResponse[], pick: (r: PhysicalResponse) => number | null | undefined): number[] {
+  return records
+    .map(pick)
+    .filter((value): value is number => value != null)
+    .reverse()
+}
+
+// DIFERENCA ENTRE OS DOIS ULTIMOS PONTOS DA SERIE
+function lastDelta(series: number[]): number | null {
+  if (series.length < 2) return null
+  return series[series.length - 1] - series[series.length - 2]
+}
 
 export default function DashboardPage() {
   const { user } = useAuth()
   const firstName = user?.name.split(' ')[0] ?? ''
 
-  // data de hoje calculada uma única vez no cliente: lazy initializer evita
+  // data calculada uma única vez no cliente: lazy initializer evita
   // divergência entre a renderização do servidor e a hidratação no navegador
   const [todayLabel] = useState(() => {
     const raw = new Date().toLocaleDateString('pt-BR', {
@@ -172,6 +135,7 @@ export default function DashboardPage() {
 
   const [physicals, setPhysicals] = useState<PhysicalResponse[]>([])
   const [clinicals, setClinicals] = useState<ClinicalResponse[]>([])
+  const [vitality, setVitality] = useState<VitalityScore | null>(null)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
   const [isAssistantOpen, setIsAssistantOpen] = useState(false)
@@ -180,285 +144,185 @@ export default function DashboardPage() {
 
   useEffect(() => {
     Promise.allSettled([
-      physicalService.listPhysical(0, 52),  // histórico anual completo para o gráfico
-      clinicalService.listClinical(0, 20),  // últimos 20 exames para o gráfico lipídico
-    ]).then(([pRes, cRes]) => {
-      if (pRes.status === 'fulfilled') setPhysicals(pRes.value.items)
-      if (cRes.status === 'fulfilled') setClinicals(cRes.value.items)
-      // B-6: exibe erro se QUALQUER uma das requisições falhar (antes: apenas se ambas falhassem)
-      if (pRes.status === 'rejected') {
-        setError(extractErrorMessage(pRes.reason))
-      } else if (cRes.status === 'rejected') {
-        setError(extractErrorMessage(cRes.reason))
-      }
-    }).finally(() => setLoading(false))
+      physicalService.listPhysical(0, 52), // histórico anual completo para o gráfico
+      clinicalService.listClinical(0, 20), // últimos 20 exames para o gráfico lipídico
+      scoreService.getTodayScore(),
+    ])
+      .then(([pRes, cRes, sRes]) => {
+        if (pRes.status === 'fulfilled') setPhysicals(pRes.value.items)
+        if (cRes.status === 'fulfilled') setClinicals(cRes.value.items)
+        // o índice é acessório: se falhar, o painel segue sem ele
+        if (sRes.status === 'fulfilled') setVitality(sRes.value)
+        else console.error('[dashboard] falha ao carregar índice de vitalidade', sRes.reason)
+        // exibe erro se qualquer uma das requisições falhar
+        if (pRes.status === 'rejected') {
+          console.error('[dashboard] falha ao carregar medições', pRes.reason)
+          setError(extractErrorMessage(pRes.reason))
+        } else if (cRes.status === 'rejected') {
+          console.error('[dashboard] falha ao carregar exames', cRes.reason)
+          setError(extractErrorMessage(cRes.reason))
+        }
+      })
+      .finally(() => setLoading(false))
   }, [])
 
+  const telemetry = useMemo(() => {
+    const heightCm = user?.height_cm ?? null
+    const weights = seriesOf(physicals, (r) => r.weight_kg)
+    const fats = seriesOf(physicals, (r) => r.body_fat_pct)
+    const imcs = heightCm ? weights.map((w) => calcImc(w, heightCm)) : []
+    return {
+      weights,
+      fats,
+      imcs,
+      weight: weights.at(-1) ?? null,
+      fat: fats.at(-1) ?? null,
+      imc: imcs.at(-1) ?? null,
+    }
+  }, [physicals, user?.height_cm])
+
   const latest = physicals[0] ?? null
-  const imc =
-    latest?.weight_kg && user?.height_cm
-      ? calcImc(latest.weight_kg, user.height_cm)
-      : null
-  const imcInfo = imc ? imcCategory(imc) : null
-  const semaphore = clinicalStatus(clinicals)
-  const semaphoreStyle = SEMAPHORE_STYLES[semaphore.status]
-  const healthScore = calculateHealthScore(physicals, clinicals)
+  const imcInfo = telemetry.imc != null ? imcCategory(telemetry.imc) : null
+  const exams = clinicalStatus(clinicals)
+  const lastPhysicalNote = latest ? `Medido em ${formatDate(latest.recorded_at)}` : undefined
 
   if (loading) {
     return (
-      <div className="space-y-8 animate-in fade-in duration-500">
-        {/* Skeleton Saudação */}
+      <div className="space-y-6" aria-busy="true" aria-label="Carregando painel">
         <div>
-          <Skeleton className="mb-2 h-8 w-48" />
+          <Skeleton className="mb-2 h-7 w-48" />
           <Skeleton className="h-4 w-64" />
         </div>
-
-        {/* Skeleton Cards */}
-        <section>
-          <Skeleton className="mb-3 h-4 w-32" />
-          <div className="grid grid-cols-2 gap-4 lg:grid-cols-4">
+        <div className="grid gap-4 lg:grid-cols-[320px_1fr]">
+          <Skeleton className="h-[172px] rounded-card" />
+          <div className="grid grid-cols-2 gap-4">
             {[1, 2, 3, 4].map((i) => (
-              <div key={i} className="flex flex-col gap-2 rounded-2xl border border-white/[0.06] bg-slate-900/60 p-5 shadow-sm">
-                <Skeleton className="h-3 w-16" />
-                <Skeleton className="h-8 w-24" />
-                <Skeleton className="h-4 w-12" />
-              </div>
+              <TelemetryCardSkeleton key={i} />
             ))}
           </div>
-        </section>
-
-        {/* Skeleton Listas Recentes */}
-        <div className="grid gap-6 lg:grid-cols-2">
-          <section>
-             <div className="mb-3 flex items-center justify-between">
-                <Skeleton className="h-4 w-40" />
-                <Skeleton className="h-3 w-16" />
-             </div>
-             <div className="space-y-2">
-               {[1, 2, 3].map(i => <Skeleton key={i} className="h-12 w-full rounded-xl" />)}
-             </div>
-          </section>
-          <section>
-             <div className="mb-3 flex items-center justify-between">
-                <Skeleton className="h-4 w-40" />
-                <Skeleton className="h-3 w-16" />
-             </div>
-             <div className="space-y-2">
-               {[1, 2].map(i => <Skeleton key={i} className="h-16 w-full rounded-xl" />)}
-             </div>
-          </section>
         </div>
-
-        {/* Skeleton Gráficos */}
         <div className="grid gap-6 lg:grid-cols-2">
-          <section className="rounded-2xl border border-white/[0.06] bg-slate-900/60 p-5 shadow-sm">
-            <div className="mb-4 flex items-center justify-between">
-              <Skeleton className="h-4 w-48" />
-              <Skeleton className="h-3 w-20" />
-            </div>
-            <Skeleton className="h-[280px] w-full rounded-xl" />
-          </section>
-
-          <section className="rounded-2xl border border-white/[0.06] bg-slate-900/60 p-5 shadow-sm">
-            <div className="mb-4 flex items-center justify-between">
-              <Skeleton className="h-4 w-48" />
-              <Skeleton className="h-3 w-20" />
-            </div>
-            <Skeleton className="h-[280px] w-full rounded-xl" />
-          </section>
+          <ListSkeleton rows={3} />
+          <ListSkeleton rows={2} rowClassName="h-16" />
+        </div>
+        <div className="grid gap-6 lg:grid-cols-2">
+          <ChartSkeleton />
+          <ChartSkeleton />
         </div>
       </div>
     )
   }
 
   return (
-    <div className="space-y-8">
-      {/* saudação */}
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div>
-          <h1 className="text-2xl font-bold tracking-tight text-white">
-            Painel de Saúde
-          </h1>
-          <p className="mt-1 text-sm text-slate-400">
-            Olá, {firstName} · {todayLabel}
-          </p>
-        </div>
-        <div className="flex items-center gap-2">
-          <button
-            onClick={() => setDoctorShareOpen(true)}
-            className="inline-flex items-center gap-1.5 rounded-full border border-emerald-500/30 bg-emerald-500/10 px-3 py-1 text-xs font-medium text-emerald-300 transition hover:bg-emerald-500/20"
-          >
-            <Share2 className="h-3.5 w-3.5" />
-            <span>Compartilhar Prontuário</span>
-          </button>
-          <button
-            onClick={() => setIsAssistantOpen(true)}
-            className="inline-flex items-center gap-1.5 rounded-full border border-sky-500/30 bg-sky-500/10 px-3 py-1 text-xs font-medium text-sky-300 transition hover:bg-sky-500/20"
-          >
-            <Sparkles className="h-3.5 w-3.5" />
-            <span>Assistente IA</span>
-          </button>
-          <span
-            className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-medium ${semaphoreStyle.text} border-white/10 bg-white/[0.04]`}
-          >
-            <span className={`h-1.5 w-1.5 rounded-full ${semaphoreStyle.dot}`} />
-            {semaphore.status === 'normal' || semaphore.status === 'sem_dados'
-              ? 'Tudo em dia'
-              : 'Requer atenção'}
-          </span>
-        </div>
-      </div>
+    <div className="space-y-6">
+      <header>
+        <h1 className="text-2xl font-semibold tracking-tight text-text-1">Olá, {firstName}</h1>
+        <p className="mt-1 text-sm text-text-3">{todayLabel}</p>
+      </header>
 
       {error && (
-        <div className="rounded-xl border border-rose-500/20 bg-rose-500/10 px-4 py-3 text-sm text-rose-300">
+        <div role="alert" className="rounded-control border border-alert/25 bg-alert-soft px-4 py-3 text-sm text-alert">
           {error}
         </div>
       )}
 
-      {/* resumo executivo por IA */}
-      <ExecutiveSummaryCard onOpenQuestions={() => setDoctorQuestionsOpen(true)} />
-
-      {/* cards de métricas */}
-      <section>
-        <SectionLabel>Últimas medições</SectionLabel>
-        <div className="grid grid-cols-2 gap-4 lg:grid-cols-4">
-          <MetricCard
-            label="IMC"
-            value={imc ? imc.toFixed(1) : '—'}
-            sub={imcInfo?.label}
-            subColor={imcInfo?.color}
-            subBg={imcInfo?.bg}
-            subBorder={imcInfo?.border}
-            icon={Activity}
-            iconColor="text-sky-400"
-            href="/physical"
-          />
-          <MetricCard
-            label="Peso"
-            value={latest?.weight_kg?.toFixed(1) ?? '—'}
-            unit="kg"
-            icon={Scale}
-            iconColor="text-sky-400"
-            href="/physical"
-          />
-          <MetricCard
-            label="Gordura corporal"
-            value={latest?.body_fat_pct?.toFixed(1) ?? '—'}
-            unit="%"
-            icon={Activity}
-            iconColor="text-sky-400"
-            href="/physical"
-          />
-          {/* semáforo de exames */}
+      {/* primeira dobra: índice de vitalidade, telemetria principal e atalhos */}
+      <section aria-label="Resumo de hoje" className="space-y-4">
+        <div className="grid gap-4 lg:grid-cols-[320px_1fr]">
           <Link
-            href="/clinical"
-            className="flex flex-col gap-3 rounded-2xl border border-white/[0.06] bg-slate-900/60 p-5 shadow-sm transition hover:border-white/[0.12]"
+            href="/score"
+            aria-label="Ver detalhes do índice de vitalidade"
+            className={`${CARD} flex items-center p-5 transition-colors duration-150 hover:border-border-strong hover:bg-surface-2`}
           >
-            <div className="flex items-start justify-between">
-              <span className="text-xs font-medium uppercase tracking-wider text-slate-500">
-                Exames
-              </span>
-              <span className="flex h-8 w-8 items-center justify-center rounded-lg bg-white/[0.04] text-emerald-400">
-                <FlaskConical className="h-4 w-4" strokeWidth={2} />
-              </span>
-            </div>
-            <div className="flex items-center gap-2">
-              <span className={`h-3 w-3 rounded-full ${semaphoreStyle.dot} ring-4 ${semaphoreStyle.ring}`} />
-              <span className={`text-lg font-bold tracking-tight ${semaphoreStyle.text}`}>
-                {semaphore.label}
-              </span>
-            </div>
-            {clinicals[0] && (
-              <span className="text-xs text-slate-500">
-                Último em {formatDate(clinicals[0].recorded_at)}
-              </span>
-            )}
+            <HealthScoreRing
+              score={vitality?.score ?? null}
+              level={vitality?.level ?? null}
+              label={vitality?.label ?? 'Indisponível'}
+              coverage={vitality?.coverage}
+              totalPillars={vitality?.total_pillars}
+            />
           </Link>
+
+          <div className="grid grid-cols-2 gap-4">
+            <TelemetryCard
+              label="Peso"
+              icon={Scale}
+              value={telemetry.weight != null ? formatNumber(telemetry.weight) : null}
+              unit="kg"
+              delta={lastDelta(telemetry.weights)}
+              deltaUnit="kg"
+              deltaContext="desde a medição anterior"
+              // peso não tem direção boa fixa: depende do objetivo, então o delta fica neutro
+              polarity="in_range"
+              trend={telemetry.weights.slice(-12)}
+              footnote={lastPhysicalNote}
+              href="/physical"
+            />
+            <TelemetryCard
+              label="Gordura corporal"
+              icon={Activity}
+              value={telemetry.fat != null ? formatNumber(telemetry.fat) : null}
+              unit="%"
+              delta={lastDelta(telemetry.fats)}
+              deltaUnit="p.p."
+              deltaContext="desde a medição anterior"
+              polarity="lower_better"
+              trend={telemetry.fats.slice(-12)}
+              href="/physical"
+            />
+            <TelemetryCard
+              label="IMC"
+              icon={Activity}
+              value={telemetry.imc != null ? formatNumber(telemetry.imc) : null}
+              status={
+                telemetry.imc == null
+                  ? 'none'
+                  : telemetry.imc >= IMC_RANGE.min && telemetry.imc <= IMC_RANGE.max
+                    ? 'ok'
+                    : telemetry.imc < 30
+                      ? 'warn'
+                      : 'alert'
+              }
+              statusLabel={imcInfo?.label}
+              delta={lastDelta(telemetry.imcs)}
+              deltaContext="desde a medição anterior"
+              polarity="in_range"
+              rangeValue={telemetry.imc}
+              range={telemetry.imc != null ? IMC_RANGE : undefined}
+              href="/physical"
+            />
+            <TelemetryCard
+              label="Exames"
+              icon={FlaskConical}
+              value={exams.abnormal != null ? String(exams.abnormal) : null}
+              unit={exams.abnormal === 1 ? 'alterado' : 'alterados'}
+              status={exams.tone}
+              statusLabel={exams.label}
+              footnote={clinicals[0] ? `Último em ${formatDate(clinicals[0].recorded_at)}` : 'Nenhum laudo enviado'}
+              href="/clinical"
+            />
+          </div>
+        </div>
+
+        <div className="-mx-4 flex gap-2 overflow-x-auto px-4 pb-1 lg:mx-0 lg:flex-wrap lg:px-0">
+          <QuickAction icon={Scale} label="Registrar peso" href="/physical" />
+          <QuickAction icon={FilePlus2} label="Novo laudo" href="/clinical" />
+          <QuickAction icon={Share2} label="Compartilhar com médico" onClick={() => setDoctorShareOpen(true)} />
+          <QuickAction icon={Stethoscope} label="Preparar consulta" onClick={() => setDoctorQuestionsOpen(true)} />
+          <QuickAction icon={Sparkles} label="Assistente IA" onClick={() => setIsAssistantOpen(true)} />
+          <QuickAction icon={FileText} label="Relatório médico" href="/reports/medical-summary" />
         </div>
       </section>
 
-      {/* índice de vitalidade + hidratação diária */}
+      {/* hábitos do dia */}
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-[1fr_320px]">
-        <section className="flex items-center rounded-2xl border border-white/[0.06] bg-slate-900/60 p-5 shadow-sm">
-          <HealthScoreRing score={healthScore.score} level={healthScore.level} label={healthScore.label} />
-        </section>
+        <MedicationWidget />
         <HydrationWidget />
       </div>
 
-      {/* medicamentos e suplementação contínua */}
-      <MedicationWidget />
+      <ExecutiveSummaryCard onOpenQuestions={() => setDoctorQuestionsOpen(true)} />
 
-      {/* escala IMC */}
-      {imc && (
-        <section className="rounded-2xl border border-white/[0.06] bg-slate-900/60 p-5 shadow-sm">
-          <SectionLabel>Escala de IMC</SectionLabel>
-          <div className="mb-3 flex items-center justify-between">
-            <span className="text-sm text-slate-400">Seu IMC atual</span>
-            <span className={`text-lg font-bold tracking-tight ${imcInfo?.color}`}>
-              {imc.toFixed(1)} <span className="text-slate-500">— {imcInfo?.label}</span>
-            </span>
-          </div>
-          <ImcScale imc={imc} />
-          <div className="mt-2 flex justify-between text-xs text-slate-500">
-            <span>Abaixo</span>
-            <span>Ideal</span>
-            <span>Sobrepeso</span>
-            <span>Obesidade</span>
-          </div>
-        </section>
-      )}
-
-      {/* Atalhos Rápidos: Relatório Médico & Assistente IA */}
-      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-        <Link
-          href="/reports/medical-summary"
-          className="group flex items-center justify-between rounded-2xl border border-white/[0.06] bg-slate-900/60 p-5 shadow-sm transition hover:border-sky-500/30 hover:bg-slate-900"
-        >
-          <div className="flex items-center gap-4">
-            <div className="flex h-11 w-11 items-center justify-center rounded-xl bg-sky-500/10 text-sky-400">
-              <FileText className="h-5 w-5" strokeWidth={2} />
-            </div>
-            <div>
-              <p className="text-sm font-semibold text-white">
-                Relatório médico completo
-              </p>
-              <p className="text-xs text-slate-400">
-                Gere e imprima seu prontuário em PDF para consultas
-              </p>
-            </div>
-          </div>
-          <ArrowRight
-            className="h-4 w-4 flex-shrink-0 text-slate-500 transition group-hover:translate-x-0.5 group-hover:text-sky-400"
-            strokeWidth={2}
-          />
-        </Link>
-
-        <button
-          onClick={() => setIsAssistantOpen(true)}
-          className="group flex items-center justify-between rounded-2xl border border-white/[0.06] bg-slate-900/60 p-5 text-left shadow-sm transition hover:border-emerald-500/30 hover:bg-slate-900"
-        >
-          <div className="flex items-center gap-4">
-            <div className="flex h-11 w-11 items-center justify-center rounded-xl bg-emerald-500/10 text-emerald-400">
-              <Sparkles className="h-5 w-5" strokeWidth={2} />
-            </div>
-            <div>
-              <p className="text-sm font-semibold text-white">
-                Assistente de saúde IA
-              </p>
-              <p className="text-xs text-slate-400">
-                Tire dúvidas sobre seus exames e evolução
-              </p>
-            </div>
-          </div>
-          <ArrowRight
-            className="h-4 w-4 flex-shrink-0 text-slate-500 transition group-hover:translate-x-0.5 group-hover:text-emerald-400"
-            strokeWidth={2}
-          />
-        </button>
-      </div>
-
-      {/* Calculadora Metabólica (TMB & TDEE) */}
-      <section>
+      <section className="space-y-3">
         <SectionLabel>Metabolismo e calorias</SectionLabel>
         <MetabolicCard
           weightKg={latest?.weight_kg ?? null}
@@ -469,42 +333,40 @@ export default function DashboardPage() {
 
       {/* histórico recente */}
       <div className="grid gap-6 lg:grid-cols-2">
-        {/* medições físicas */}
-        <section>
-          <div className="mb-3 flex items-center justify-between">
+        <section className="space-y-3">
+          <div className="flex items-center justify-between">
             <SectionLabel>Últimas medições físicas</SectionLabel>
-            <Link
-              href="/physical"
-              className="text-xs font-medium text-sky-400 transition hover:text-sky-300"
-            >
+            <Link href="/physical" className="text-xs font-medium text-accent transition-colors hover:text-text-1">
               Ver todas
             </Link>
           </div>
           {physicals.length === 0 ? (
             <EmptyState
+              compact
               icon={Scale}
-              label="Nenhuma medição registrada"
+              title="Nenhuma medição registrada"
+              description="Registre peso e medidas para acompanhar sua evolução."
+              actionLabel="Registrar agora"
               href="/physical"
-              action="Registrar agora"
             />
           ) : (
             <ul className="space-y-2">
               {physicals.slice(0, 5).map((p) => (
                 <li
                   key={p.id}
-                  className="flex items-center justify-between rounded-xl border border-white/[0.06] bg-slate-900/60 px-4 py-3 text-sm"
+                  className={`${CARD} flex min-h-12 items-center justify-between px-4 text-sm`}
                 >
-                  <span className="text-slate-400">{formatDate(p.recorded_at)}</span>
-                  <div className="flex gap-4 text-right">
-                    {p.weight_kg && (
-                      <span className="font-medium text-white">
-                        {p.weight_kg.toFixed(1)} <span className="text-xs text-slate-500">kg</span>
+                  <span className="text-text-2">{formatDate(p.recorded_at)}</span>
+                  <div className="metric flex gap-4 text-right">
+                    {p.weight_kg != null && (
+                      <span className="font-medium text-text-1">
+                        {formatNumber(p.weight_kg)} <span className="text-xs text-text-3">kg</span>
                       </span>
                     )}
-                    {p.body_fat_pct && (
-                      <span className="font-medium text-white">
-                        {p.body_fat_pct.toFixed(1)}
-                        <span className="text-xs text-slate-500">%</span>
+                    {p.body_fat_pct != null && (
+                      <span className="font-medium text-text-1">
+                        {formatNumber(p.body_fat_pct)}
+                        <span className="text-xs text-text-3">%</span>
                       </span>
                     )}
                   </div>
@@ -514,62 +376,48 @@ export default function DashboardPage() {
           )}
         </section>
 
-        {/* exames clínicos */}
-        <section>
-          <div className="mb-3 flex items-center justify-between">
+        <section className="space-y-3">
+          <div className="flex items-center justify-between">
             <SectionLabel>Últimos exames clínicos</SectionLabel>
-            <Link
-              href="/clinical"
-              className="text-xs font-medium text-sky-400 transition hover:text-sky-300"
-            >
+            <Link href="/clinical" className="text-xs font-medium text-accent transition-colors hover:text-text-1">
               Ver todos
             </Link>
           </div>
           {clinicals.length === 0 ? (
             <EmptyState
+              compact
               icon={FlaskConical}
-              label="Nenhum exame cadastrado"
+              title="Nenhum exame cadastrado"
+              description="Envie um laudo em PDF ou imagem para extrair os biomarcadores."
+              actionLabel="Adicionar exame"
               href="/clinical"
-              action="Adicionar exame"
             />
           ) : (
             <ul className="space-y-2">
               {clinicals.slice(0, 3).map((c) => {
-                const markers = c.extracted_data?.markers as
-                  | Array<{ name: string; value: string | number; unit: string; status: string | null }>
-                  | undefined
+                const markers = c.extracted_data?.markers as ClinicalMarker[] | undefined
                 return (
-                  <li
-                    key={c.id}
-                    className="rounded-xl border border-white/[0.06] bg-slate-900/60 px-4 py-3"
-                  >
+                  <li key={c.id} className={`${CARD} px-4 py-3`}>
                     <div className="mb-2 flex items-center justify-between text-sm">
-                      <span className="font-medium text-slate-300">
-                        {formatDate(c.recorded_at)}
-                      </span>
+                      <span className="font-medium text-text-1">{formatDate(c.recorded_at)}</span>
                       {c.extraction_engine && (
-                        <span className="rounded-full border border-white/10 bg-white/5 px-2 py-0.5 text-xs text-slate-400">
+                        <span className="rounded-full border border-border-subtle px-2 py-0.5 text-[11px] text-text-3">
                           {c.extraction_engine}
                         </span>
                       )}
                     </div>
                     {markers?.slice(0, 3).map((m) => (
-                      <div
-                        key={m.name}
-                        className="flex items-center justify-between py-0.5 text-xs"
-                      >
-                        <span className="text-slate-500">{m.name}</span>
+                      <div key={m.name} className="flex items-center justify-between py-0.5 text-xs">
+                        <span className="text-text-3">{m.name}</span>
                         <div className="flex items-center gap-1.5">
-                          <span className="font-medium text-slate-300">
+                          <span className="metric font-medium text-text-2">
                             {m.value} {m.unit}
                           </span>
                           <MarkerDot status={m.status} />
                         </div>
                       </div>
                     ))}
-                    {!markers?.length && (
-                      <p className="text-xs text-slate-500">Dados não extraídos</p>
-                    )}
+                    {!markers?.length && <p className="text-xs text-text-3">Dados não extraídos</p>}
                   </li>
                 )
               })}
@@ -580,26 +428,20 @@ export default function DashboardPage() {
 
       {/* gráficos de evolução */}
       <div className="grid gap-6 lg:grid-cols-2">
-        <section className="rounded-2xl border border-white/[0.06] bg-slate-900/60 p-5 shadow-sm">
-          <div className="mb-1 flex items-center justify-between">
+        <section className={`${CARD} p-5`}>
+          <div className="mb-4 flex items-center justify-between">
             <SectionLabel>Evolução do IMC e peso</SectionLabel>
-            <Link
-              href="/physical"
-              className="mb-3 text-xs font-medium text-sky-400 transition hover:text-sky-300"
-            >
+            <Link href="/physical" className="text-xs font-medium text-accent transition-colors hover:text-text-1">
               Ver detalhes
             </Link>
           </div>
           <ImcWeightChart records={physicals} heightCm={user?.height_cm ?? null} />
         </section>
 
-        <section className="rounded-2xl border border-white/[0.06] bg-slate-900/60 p-5 shadow-sm">
+        <section className={`${CARD} p-5`}>
           <div className="mb-1 flex items-center justify-between">
             <SectionLabel>Perfil lipídico (colesterol)</SectionLabel>
-            <Link
-              href="/clinical"
-              className="mb-3 text-xs font-medium text-sky-400 transition hover:text-sky-300"
-            >
+            <Link href="/clinical" className="text-xs font-medium text-accent transition-colors hover:text-text-1">
               Ver detalhes
             </Link>
           </div>
@@ -607,57 +449,18 @@ export default function DashboardPage() {
         </section>
       </div>
 
-      {/* Modal do Assistente de Saúde IA */}
-      <HealthAssistantModal
-        isOpen={isAssistantOpen}
-        onClose={() => setIsAssistantOpen(false)}
-      />
-
-      {/* Modal de Perguntas para Consulta Médica */}
-      <DoctorQuestionsModal
-        isOpen={doctorQuestionsOpen}
-        onClose={() => setDoctorQuestionsOpen(false)}
-      />
-
-      {/* Modal de Compartilhamento com Médico */}
-      <DoctorShareModal
-        isOpen={doctorShareOpen}
-        onClose={() => setDoctorShareOpen(false)}
-      />
+      <HealthAssistantModal isOpen={isAssistantOpen} onClose={() => setIsAssistantOpen(false)} />
+      <DoctorQuestionsModal isOpen={doctorQuestionsOpen} onClose={() => setDoctorQuestionsOpen(false)} />
+      <DoctorShareModal isOpen={doctorShareOpen} onClose={() => setDoctorShareOpen(false)} />
     </div>
   )
 }
 
+// PONTO DE STATUS DO MARCADOR COM ROTULO ACESSIVEL
 function MarkerDot({ status }: { status: string | null | undefined }) {
-  if (status === 'normal') return <span className="h-2 w-2 rounded-full bg-emerald-400" title="Normal" />
-  if (status === 'alto') return <span className="h-2 w-2 rounded-full bg-rose-400" title="Alto" />
-  if (status === 'baixo') return <span className="h-2 w-2 rounded-full bg-amber-400" title="Baixo" />
-  return null
-}
-
-function EmptyState({
-  icon: Icon,
-  label,
-  href,
-  action,
-}: {
-  icon: typeof Activity
-  label: string
-  href: string
-  action: string
-}) {
+  const tone = markerStatusTone(status)
+  if (tone === 'none') return null
   return (
-    <div className="flex flex-col items-center justify-center gap-2.5 rounded-xl border border-dashed border-white/10 py-8">
-      <span className="flex h-9 w-9 items-center justify-center rounded-full bg-white/[0.04] text-slate-500">
-        <Icon className="h-4 w-4" strokeWidth={2} />
-      </span>
-      <p className="text-sm text-slate-500">{label}</p>
-      <Link
-        href={href}
-        className="text-xs font-medium text-sky-400 transition hover:text-sky-300"
-      >
-        {action} →
-      </Link>
-    </div>
+    <span className={`h-1.5 w-1.5 rounded-full ${TONE_CLASSES[tone].dot}`} role="img" aria-label={status ?? ''} />
   )
 }

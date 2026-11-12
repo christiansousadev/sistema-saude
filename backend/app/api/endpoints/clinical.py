@@ -7,21 +7,60 @@ from sqlalchemy.orm import Session
 
 from app.core.deps import CurrentUser
 from app.core.limiter import limiter
-from app.db.models import ClinicalTest
+from app.db.models import BiomarkerResult, ClinicalTest
 from app.db.session import get_db
 from app.schemas.clinical import (
     BiomarkerDataPoint,
     BiomarkerTimelineItem,
     BiomarkerTimelineResponse,
+    CatalogItem,
+    CatalogResponse,
     ClinicalDataUpdate,
     ClinicalListResponse,
     ClinicalResponse,
+    PanelAnalyte,
+    PanelsResponse,
+    PanelSummary,
+    SpecialtyItem,
 )
-from app.services import ai_factory, storage
+from app.services import ai_factory, biomarker_catalog, storage
+from app.services.biomarker_catalog import SPECIALTIES, SPECIALTY_LABELS, UNMAPPED_SPECIALTY
 
 logger = logging.getLogger("audit.clinical")
 
 router = APIRouter(prefix="/clinical", tags=["clinical"])
+
+
+# NORMALIZA OS MARCADORES DO EXAME SEM DERRUBAR A OPERACAO PRINCIPAL
+def _sync_results_safe(
+    db: Session,
+    record: ClinicalTest,
+    index: biomarker_catalog.CatalogIndex | None,
+    sex: str | None,
+) -> None:
+    if index is None:
+        return
+    try:
+        # savepoint isola a normalização: se falhar, o exame em si continua salvo
+        with db.begin_nested():
+            biomarker_catalog.sync_results_for_test(db, record, index, sex)
+    except Exception as exc:
+        logger.error({
+            "event": "biomarker_results_sync_error",
+            "record_id": record.id,
+            "user_id": record.user_id,
+            "error": str(exc),
+        })
+
+
+# CARREGA O CATALOGO ANTES DE QUALQUER ESCRITA, POIS O SEED INICIAL FAZ COMMIT
+def _load_index_safe(db: Session) -> biomarker_catalog.CatalogIndex | None:
+    try:
+        return biomarker_catalog.load_index(db)
+    except Exception as exc:
+        db.rollback()
+        logger.error({"event": "biomarker_catalog_load_error", "error": str(exc)})
+        return None
 
 
 # CRIA EXAME CLINICO COM EXTRACAO AUTOMATICA VIA IA
@@ -40,23 +79,21 @@ def create_clinical(
     extraction_engine = None
 
     try:
+        catalog_index = _load_index_safe(db)
+
         if file and file.filename:
             file_path = storage.save_upload(
                 file=file,
                 subfolder=f"clinical/{current_user.id}",
                 allowed_ext={".pdf", ".jpg", ".jpeg", ".png"},
             )
-            absolute = str(storage.abs_path(file_path))
-            extracted_data, extraction_engine = ai_factory.extract_clinical_document(
-                current_user.id, absolute, db
-            )
+            # ocr precisa de arquivo em disco: com s3 o laudo é baixado para um temporário
+            with storage.local_copy(file_path) as absolute:
+                extracted_data, extraction_engine = ai_factory.extract_clinical_document(
+                    current_user.id, str(absolute), db
+                )
 
         # inicia sempre como não validado — o usuário confirma via mapeamento manual
-        has_markers = bool(
-            extracted_data
-            and isinstance(extracted_data.get("markers"), list)
-            and len(extracted_data["markers"]) > 0
-        )
         record = ClinicalTest(
             user_id=current_user.id,
             recorded_at=recorded_at,
@@ -67,6 +104,8 @@ def create_clinical(
             is_validated=False,
         )
         db.add(record)
+        db.flush()
+        _sync_results_safe(db, record, catalog_index, current_user.sex)
         db.commit()
         db.refresh(record)
 
@@ -120,6 +159,7 @@ def list_clinical(
         )
 
 
+# categoria legada exibida nas telas antigas; a especialidade vem do catálogo
 def _categorize_biomarker(name: str) -> str:
     n = name.lower()
     if any(k in n for k in ["glicem", "hba1c", "insulin"]):
@@ -141,98 +181,217 @@ def _categorize_biomarker(name: str) -> str:
     return "Outros"
 
 
-def _parse_numeric(val: float | str | None) -> float | None:
-    if val is None:
-        return None
-    if isinstance(val, (int, float)):
-        return float(val)
-    if isinstance(val, str):
-        cleaned = val.strip().replace(",", ".")
-        cleaned = cleaned.lstrip("<>~=").strip()
-        try:
-            return float(cleaned)
-        except ValueError:
-            return None
-    return None
+# CARREGA OS RESULTADOS NORMALIZADOS DO USUARIO AGRUPADOS POR ANALITO
+def _load_grouped_results(
+    db: Session,
+    user_id: int,
+    sex: str | None,
+) -> tuple[biomarker_catalog.CatalogIndex, dict[str, list[BiomarkerResult]]]:
+    index = biomarker_catalog.load_index(db)
+    # exames antigos ou inseridos fora da api são normalizados na primeira leitura
+    biomarker_catalog.ensure_user_results_synced(db, user_id, index, sex)
+
+    rows = (
+        db.query(BiomarkerResult)
+        .filter(BiomarkerResult.user_id == user_id)
+        .order_by(BiomarkerResult.measured_at.asc(), BiomarkerResult.id.asc())
+        .all()
+    )
+
+    grouped: dict[str, list[BiomarkerResult]] = {}
+    for row in rows:
+        # analitos sem código agrupam pelo nome bruto, como antes do catálogo
+        key = row.analyte_code or f"raw:{row.raw_name}"
+        grouped.setdefault(key, []).append(row)
+    return index, grouped
 
 
-# OBTEM HISTORICO LONGITUDINAL DE BIOMARCADORES
+def _validate_specialty(specialty: str | None) -> None:
+    if specialty is not None and specialty not in SPECIALTY_LABELS:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=f"especialidade inválida; use uma de: {', '.join(SPECIALTY_LABELS)}",
+        )
+
+
+# LISTA O CATALOGO DE ANALITOS COM FAIXAS RESOLVIDAS PARA O USUARIO
+@router.get("/biomarkers/catalog", response_model=CatalogResponse)
+def get_biomarker_catalog(
+    current_user: CurrentUser,
+    db: Annotated[Session, Depends(get_db)],
+    specialty: str | None = Query(default=None),
+):
+    _validate_specialty(specialty)
+    try:
+        index = biomarker_catalog.load_index(db)
+        items: list[CatalogItem] = []
+        for entry in index.entries.values():
+            if specialty and entry.specialty != specialty:
+                continue
+            ref_min, ref_max = entry.reference_for(current_user.sex)
+            items.append(CatalogItem(
+                code=entry.code,
+                display_name=entry.display_name,
+                specialty=entry.specialty,
+                specialty_label=SPECIALTY_LABELS.get(entry.specialty, entry.specialty),
+                unit=entry.unit,
+                ref_min=ref_min,
+                ref_max=ref_max,
+                polarity=entry.polarity,
+                aliases=entry.aliases,
+            ))
+
+        logger.info({"event": "biomarker_catalog_fetched", "user_id": current_user.id, "total": len(items)})
+        return CatalogResponse(
+            specialties=[SpecialtyItem(key=key, label=label) for key, label in SPECIALTIES],
+            items=items,
+        )
+    except HTTPException:
+        raise
+    except Exception as exc:
+        logger.error({"event": "biomarker_catalog_error", "user_id": current_user.id, "error": str(exc)})
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="erro ao carregar catalogo de biomarcadores",
+        )
+
+
+# RESUME O ULTIMO RESULTADO DE CADA ANALITO AGRUPADO POR ESPECIALIDADE
+@router.get("/panels", response_model=PanelsResponse)
+def get_clinical_panels(
+    current_user: CurrentUser,
+    db: Annotated[Session, Depends(get_db)],
+    specialty: str | None = Query(default=None),
+):
+    _validate_specialty(specialty)
+    try:
+        index, grouped = _load_grouped_results(db, current_user.id, current_user.sex)
+        by_specialty: dict[str, list[PanelAnalyte]] = {}
+
+        for rows in grouped.values():
+            latest = rows[-1]
+            previous = rows[-2] if len(rows) > 1 else None
+            entry = index.get(latest.analyte_code)
+            key = entry.specialty if entry else UNMAPPED_SPECIALTY
+            if specialty and key != specialty:
+                continue
+
+            delta_value = round(latest.value - previous.value, 2) if previous else None
+            delta_pct = (
+                round((latest.value - previous.value) / previous.value * 100, 1)
+                if previous and previous.value != 0
+                else None
+            )
+
+            by_specialty.setdefault(key, []).append(PanelAnalyte(
+                analyte_code=latest.analyte_code,
+                name=entry.display_name if entry else latest.raw_name,
+                value=latest.value,
+                unit=latest.unit or (entry.unit if entry else ""),
+                reference_range=latest.reference_range,
+                ref_min=latest.ref_min,
+                ref_max=latest.ref_max,
+                status=latest.status if latest.status in ("normal", "alto", "baixo") else None,
+                polarity=entry.polarity if entry else "in_range",
+                measured_at=latest.measured_at.strftime("%Y-%m-%d"),
+                exam_id=latest.clinical_test_id,
+                delta_value=delta_value,
+                delta_pct=delta_pct,
+                points=len(rows),
+            ))
+
+        panels: list[PanelSummary] = []
+        for key, label in SPECIALTIES:
+            analytes = by_specialty.get(key)
+            if not analytes:
+                continue
+            # alterados primeiro, depois ordem alfabética
+            analytes.sort(key=lambda a: (a.status == "normal" or a.status is None, a.name))
+            panels.append(PanelSummary(
+                specialty=key,
+                label=label,
+                total=len(analytes),
+                in_range=sum(1 for a in analytes if a.status == "normal"),
+                out_of_range=sum(1 for a in analytes if a.status in ("alto", "baixo")),
+                last_measured_at=max(a.measured_at for a in analytes),
+                analytes=analytes,
+            ))
+
+        logger.info({"event": "clinical_panels_fetched", "user_id": current_user.id, "panels": len(panels)})
+        return PanelsResponse(panels=panels)
+
+    except HTTPException:
+        raise
+    except Exception as exc:
+        logger.error({"event": "clinical_panels_error", "user_id": current_user.id, "error": str(exc)})
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="erro ao carregar paineis clinicos",
+        )
+
+
+# OBTEM HISTORICO LONGITUDINAL DE BIOMARCADORES, OPCIONALMENTE POR ESPECIALIDADE
 @router.get("/biomarkers/timeline", response_model=BiomarkerTimelineResponse)
 def get_biomarker_timeline(
     current_user: CurrentUser,
     db: Annotated[Session, Depends(get_db)],
+    specialty: str | None = Query(default=None),
 ):
+    _validate_specialty(specialty)
     try:
-        tests = (
-            db.query(ClinicalTest)
-            .filter(ClinicalTest.user_id == current_user.id)
-            .order_by(ClinicalTest.recorded_at.asc())
-            .all()
-        )
+        index, grouped = _load_grouped_results(db, current_user.id, current_user.sex)
+        items: list[BiomarkerTimelineItem] = []
 
-        biomarkers_dict: dict[str, dict] = {}
-
-        for test in tests:
-            if not test.extracted_data or not isinstance(test.extracted_data, dict):
-                continue
-            markers = test.extracted_data.get("markers")
-            if not markers or not isinstance(markers, list):
+        for rows in grouped.values():
+            latest = rows[-1]
+            entry = index.get(latest.analyte_code)
+            specialty_key = entry.specialty if entry else UNMAPPED_SPECIALTY
+            if specialty and specialty_key != specialty:
                 continue
 
-            test_date_str = test.recorded_at.strftime("%Y-%m-%d")
+            name = entry.display_name if entry else latest.raw_name
+            # mantém a última referência e unidade informadas pelo laboratório
+            reference = next((r.reference_range for r in reversed(rows) if r.reference_range), None)
+            unit = next((r.unit for r in reversed(rows) if r.unit), entry.unit if entry else "")
 
-            for m in markers:
-                if not isinstance(m, dict):
-                    continue
-                raw_name = m.get("name")
-                if not raw_name or not isinstance(raw_name, str):
-                    continue
-                name = raw_name.strip()
-                parsed_val = _parse_numeric(m.get("value"))
-                if parsed_val is None:
-                    continue
-
-                unit = str(m.get("unit") or "").strip()
-                ref = m.get("reference_range")
-                status_val = m.get("status")
-                valid_status = status_val if status_val in ("normal", "alto", "baixo") else None
-
-                if name not in biomarkers_dict:
-                    biomarkers_dict[name] = {
-                        "name": name,
-                        "category": _categorize_biomarker(name),
-                        "unit": unit,
-                        "reference_range": ref,
-                        "latest_value": parsed_val,
-                        "latest_status": valid_status,
-                        "data_points": [],
-                    }
-
-                biomarkers_dict[name]["unit"] = unit or biomarkers_dict[name]["unit"]
-                if ref:
-                    biomarkers_dict[name]["reference_range"] = ref
-                biomarkers_dict[name]["latest_value"] = parsed_val
-                biomarkers_dict[name]["latest_status"] = valid_status
-
-                biomarkers_dict[name]["data_points"].append(
+            items.append(BiomarkerTimelineItem(
+                name=name,
+                category=_categorize_biomarker(name),
+                unit=unit,
+                reference_range=reference,
+                latest_value=latest.value,
+                latest_status=latest.status if latest.status in ("normal", "alto", "baixo") else None,
+                data_points=[
                     BiomarkerDataPoint(
-                        date=test_date_str,
-                        value=parsed_val,
-                        unit=unit,
-                        reference_range=ref,
-                        status=valid_status,
-                        exam_id=test.id,
+                        date=r.measured_at.strftime("%Y-%m-%d"),
+                        value=r.value,
+                        unit=r.unit,
+                        reference_range=r.reference_range,
+                        status=r.status if r.status in ("normal", "alto", "baixo") else None,
+                        exam_id=r.clinical_test_id,
                     )
-                )
+                    for r in rows
+                ],
+                analyte_code=latest.analyte_code,
+                specialty=specialty_key,
+                specialty_label=SPECIALTY_LABELS[specialty_key],
+                ref_min=latest.ref_min,
+                ref_max=latest.ref_max,
+                polarity=entry.polarity if entry else "in_range",
+            ))
 
-        items = [
-            BiomarkerTimelineItem(**v)
-            for v in sorted(biomarkers_dict.values(), key=lambda x: (x["category"], x["name"]))
-        ]
+        items.sort(key=lambda item: (item.category or "", item.name))
 
-        logger.info({"event": "biomarker_timeline_fetched", "user_id": current_user.id, "total": len(items)})
+        logger.info({
+            "event": "biomarker_timeline_fetched",
+            "user_id": current_user.id,
+            "specialty": specialty,
+            "total": len(items),
+        })
         return BiomarkerTimelineResponse(biomarkers=items)
 
+    except HTTPException:
+        raise
     except Exception as exc:
         logger.error({"event": "biomarker_timeline_error", "user_id": current_user.id, "error": str(exc)})
         raise HTTPException(
@@ -276,6 +435,7 @@ def patch_clinical_data(
     db: Annotated[Session, Depends(get_db)],
 ):
     try:
+        catalog_index = _load_index_safe(db)
         record = (
             db.query(ClinicalTest)
             .filter(ClinicalTest.id == record_id, ClinicalTest.user_id == current_user.id)
@@ -291,6 +451,8 @@ def patch_clinical_data(
         # inserção manual confirma os dados
         record.is_validated = True
 
+        db.flush()
+        _sync_results_safe(db, record, catalog_index, current_user.sex)
         db.commit()
         db.refresh(record)
         logger.info({"event": "clinical_data_updated", "record_id": record_id, "user_id": current_user.id, "validated": True})

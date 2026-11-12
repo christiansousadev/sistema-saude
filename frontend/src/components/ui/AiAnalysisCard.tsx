@@ -1,6 +1,9 @@
 'use client'
 
 import { useState } from 'react'
+import { ChevronRight } from 'lucide-react'
+
+import { TONE_CLASSES, type StatusTone } from '@/lib/telemetry'
 
 /**
  * M-3: Renderiza a análise de IA de forma legível ao invés de JSON bruto.
@@ -16,140 +19,152 @@ interface AiAnalysisCardProps {
   defaultExpanded?: boolean
 }
 
+interface AiMarker {
+  name: string
+  value: string | number
+  unit?: string
+  status?: string | null
+  reference_range?: string
+}
+
 // campos que aparecem como seção de texto longa (renderizados em parágrafo)
 const TEXT_FIELDS = ['summary', 'observation', 'analysis', 'interpretation', 'conclusion']
+const TEXT_LABELS: Record<string, string> = {
+  summary: 'Resumo',
+  observation: 'Observação',
+  analysis: 'Análise',
+  interpretation: 'Interpretação',
+  conclusion: 'Conclusão',
+}
 
 // campos que são listas de strings (renderizados como bullets)
 const LIST_FIELDS = ['recommendations', 'warnings', 'alerts', 'improvements']
+const LIST_LABELS: Record<string, string> = {
+  recommendations: 'Recomendações',
+  warnings: 'Alertas',
+  alerts: 'Alertas',
+  improvements: 'Melhorias',
+}
 
-// campos de status/risco com badge colorido
-const STATUS_COLORS: Record<string, string> = {
-  low:       'bg-green-100 text-green-700 dark:bg-green-900/30 dark:text-green-400',
-  normal:    'bg-green-100 text-green-700 dark:bg-green-900/30 dark:text-green-400',
-  moderate:  'bg-yellow-100 text-yellow-700 dark:bg-yellow-900/30 dark:text-yellow-400',
-  high:      'bg-red-100 text-red-700 dark:bg-red-900/30 dark:text-red-400',
-  critical:  'bg-red-200 text-red-800 dark:bg-red-900/40 dark:text-red-300',
-  unknown:   'bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-400',
+// risk_level do schema (low, normal, moderate, high, critical) em tom e rótulo
+const STATUS_COLORS: Record<string, { tone: StatusTone; label: string }> = {
+  low: { tone: 'ok', label: 'Risco baixo' },
+  normal: { tone: 'ok', label: 'Normal' },
+  moderate: { tone: 'warn', label: 'Risco moderado' },
+  high: { tone: 'alert', label: 'Risco alto' },
+  critical: { tone: 'alert', label: 'Risco crítico' },
+}
+
+// status de marcador: o backend grava em português, engines antigas em inglês
+const MARKER_TONES: Record<string, StatusTone> = {
+  normal: 'ok',
+  alto: 'alert',
+  baixo: 'warn',
+  high: 'alert',
+  critical: 'alert',
+  low: 'warn',
 }
 
 function StatusBadge({ value }: { value: string }) {
-  const normalized = value.toLowerCase()
-  const colorClass = STATUS_COLORS[normalized] ?? STATUS_COLORS.unknown
+  const status = STATUS_COLORS[value.toLowerCase()]
+  const tone = TONE_CLASSES[status?.tone ?? 'none']
   return (
-    <span className={`inline-block rounded-full px-2 py-0.5 text-xs font-medium ${colorClass}`}>
-      {value}
+    <span className={`inline-block rounded-full border px-2 py-0.5 text-[11px] font-medium ${tone.text} ${tone.bg} ${tone.border}`}>
+      {status?.label ?? value}
     </span>
   )
 }
 
-function MarkerRow({ marker }: {
-  marker: { name: string; value: string | number; unit?: string; status?: string | null; reference_range?: string }
-}) {
-  const statusColor =
-    marker.status === 'high' || marker.status === 'critical' ? 'text-red-500' :
-    marker.status === 'low' ? 'text-yellow-500' :
-    marker.status === 'normal' ? 'text-green-600' : 'text-slate-500'
+function MarkerRow({ marker }: { marker: AiMarker }) {
+  const tone = TONE_CLASSES[MARKER_TONES[(marker.status ?? '').toLowerCase()] ?? 'none']
+  const flagged = tone !== TONE_CLASSES.ok && tone !== TONE_CLASSES.none
 
   return (
-    <div className="flex items-center justify-between gap-2 py-1 text-xs border-b border-[var(--border)] last:border-0">
-      <span className="text-slate-700 dark:text-slate-300 font-medium">{marker.name}</span>
+    <div className="flex items-center justify-between gap-2 border-b border-border-subtle py-1.5 text-xs last:border-0">
+      <span className="font-medium text-text-2">{marker.name}</span>
       <div className="flex items-center gap-2">
-        {marker.reference_range && (
-          <span className="text-slate-400">ref: {marker.reference_range}</span>
-        )}
-        <span className={`font-semibold ${statusColor}`}>
-          {marker.value}{marker.unit ? ` ${marker.unit}` : ''}
+        {marker.reference_range && <span className="text-text-3">ref. {marker.reference_range}</span>}
+        <span className={`metric font-semibold ${flagged ? tone.text : 'text-text-1'}`}>
+          {marker.value}
+          {marker.unit ? ` ${marker.unit}` : ''}
         </span>
+        {marker.status && (
+          <span className={`h-1.5 w-1.5 rounded-full ${tone.dot}`} role="img" aria-label={marker.status} />
+        )}
       </div>
     </div>
   )
 }
 
+// RENDERIZA A ANALISE DE IA DE UMA MEDICAO OU EXAME EM SECOES LEGIVEIS
 export default function AiAnalysisCard({ data, defaultExpanded = false }: AiAnalysisCardProps) {
   const [expanded, setExpanded] = useState(defaultExpanded)
 
-  // campos de texto longo
-  const textEntries = TEXT_FIELDS.filter(k => typeof data[k] === 'string' && data[k])
-  // campos de lista
-  const listEntries = LIST_FIELDS.filter(k => Array.isArray(data[k]) && (data[k] as unknown[]).length > 0)
-  // marcadores clínicos
-  const aiMarkers = Array.isArray(data.markers)
-    ? data.markers as Array<{ name: string; value: string | number; unit?: string; status?: string | null; reference_range?: string }>
-    : null
-  // campos de status/risco
-  const riskLevel = data.risk_level as string | undefined
-  const confidenceScore = data.confidence_score as number | undefined
-  // campos numéricos de métricas
-  const numericEntries = Object.entries(data).filter(([k, v]) =>
-    typeof v === 'number' &&
-    !TEXT_FIELDS.includes(k) &&
-    !LIST_FIELDS.includes(k) &&
-    k !== 'confidence_score'
+  const textEntries = TEXT_FIELDS.filter((k) => typeof data[k] === 'string' && data[k])
+  const listEntries = LIST_FIELDS.filter((k) => Array.isArray(data[k]) && (data[k] as unknown[]).length > 0)
+  const aiMarkers = Array.isArray(data.markers) ? (data.markers as AiMarker[]) : null
+  const riskLevel = typeof data.risk_level === 'string' ? data.risk_level : undefined
+  const confidenceScore = typeof data.confidence_score === 'number' ? data.confidence_score : undefined
+  const numericEntries = Object.entries(data).filter(
+    ([k, v]) => typeof v === 'number' && !TEXT_FIELDS.includes(k) && !LIST_FIELDS.includes(k) && k !== 'confidence_score',
   )
-  // campos desconhecidos (fallback)
-  const knownFields = new Set([...TEXT_FIELDS, ...LIST_FIELDS, 'markers', 'risk_level', 'confidence_score', ...numericEntries.map(([k]) => k)])
-  const unknownEntries = Object.entries(data).filter(([k, v]) =>
-    !knownFields.has(k) && typeof v !== 'object' && v !== null && v !== undefined
+  const knownFields = new Set([
+    ...TEXT_FIELDS,
+    ...LIST_FIELDS,
+    'markers',
+    'risk_level',
+    'confidence_score',
+    ...numericEntries.map(([k]) => k),
+  ])
+  const unknownEntries = Object.entries(data).filter(
+    ([k, v]) => !knownFields.has(k) && typeof v !== 'object' && v !== null && v !== undefined,
   )
+  const nothingRecognized =
+    textEntries.length === 0 && numericEntries.length === 0 && !aiMarkers && listEntries.length === 0 && unknownEntries.length === 0
 
   return (
-    <div className="mt-3 border-t border-[var(--border)] pt-3">
+    <div className="mt-3 border-t border-border-subtle pt-3">
       <button
         type="button"
-        onClick={() => setExpanded(v => !v)}
-        className="flex items-center gap-1.5 text-xs font-medium text-primary-600 hover:text-primary-700 dark:text-primary-400 transition"
+        onClick={() => setExpanded((v) => !v)}
+        aria-expanded={expanded}
+        className="flex min-h-8 flex-wrap items-center gap-1.5 text-xs font-medium text-accent transition-colors hover:text-text-1"
       >
-        <svg
-          viewBox="0 0 20 20"
-          fill="currentColor"
-          className={`h-3 w-3 transition-transform ${expanded ? 'rotate-90' : ''}`}
-        >
-          <path fillRule="evenodd" d="M7.21 14.77a.75.75 0 01.02-1.06L11.168 10 7.23 6.29a.75.75 0 111.04-1.08l4.5 4.25a.75.75 0 010 1.08l-4.5 4.25a.75.75 0 01-1.06-.02z" clipRule="evenodd" />
-        </svg>
-        Análise de IA
-        {riskLevel && (
-          <StatusBadge value={riskLevel} />
-        )}
+        <ChevronRight
+          className={`h-3.5 w-3.5 transition-transform duration-150 ${expanded ? 'rotate-90' : ''}`}
+          aria-hidden="true"
+        />
+        Análise automática
+        {riskLevel && <StatusBadge value={riskLevel} />}
         {confidenceScore !== undefined && (
-          <span className="text-slate-400 font-normal">
-            {Math.round(confidenceScore * 100)}% confiança
-          </span>
+          <span className="metric font-normal text-text-3">{Math.round(confidenceScore * 100)}% de confiança</span>
         )}
       </button>
 
       {expanded && (
         <div className="mt-3 space-y-3">
-          {/* textos de resumo / observação */}
-          {textEntries.map(k => (
+          {textEntries.map((k) => (
             <div key={k}>
-              <p className="text-[10px] uppercase tracking-wide text-slate-400 mb-1">
-                {k === 'summary' ? 'Resumo' : k === 'observation' ? 'Observação' : k}
-              </p>
-              <p className="text-xs text-slate-700 dark:text-slate-300 leading-relaxed">
-                {data[k] as string}
-              </p>
+              <p className="eyebrow mb-1">{TEXT_LABELS[k] ?? k}</p>
+              <p className="text-xs leading-relaxed text-text-2">{data[k] as string}</p>
             </div>
           ))}
 
-          {/* métricas numéricas */}
           {numericEntries.length > 0 && (
             <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
               {numericEntries.map(([k, v]) => (
-                <div key={k} className="rounded-lg bg-slate-50 dark:bg-slate-800/50 p-2">
-                  <p className="text-[10px] uppercase tracking-wide text-slate-400">{k.replace(/_/g, ' ')}</p>
-                  <p className="text-sm font-semibold text-slate-800 dark:text-slate-100">
-                    {typeof v === 'number' ? v.toFixed(1) : String(v)}
-                  </p>
+                <div key={k} className="rounded-control border border-border-subtle bg-surface-2 p-2">
+                  <p className="eyebrow">{k.replace(/_/g, ' ')}</p>
+                  <p className="metric text-sm font-semibold text-text-1">{(v as number).toFixed(1)}</p>
                 </div>
               ))}
             </div>
           )}
 
-          {/* marcadores clínicos */}
           {aiMarkers && aiMarkers.length > 0 && (
             <div>
-              <p className="text-[10px] uppercase tracking-wide text-slate-400 mb-1">Marcadores</p>
-              <div className="rounded-lg bg-slate-50 dark:bg-slate-800/50 px-3 py-1">
+              <p className="eyebrow mb-1">Marcadores</p>
+              <div className="rounded-control border border-border-subtle bg-surface-2 px-3 py-1">
                 {aiMarkers.map((m, i) => (
                   <MarkerRow key={`${m.name}-${i}`} marker={m} />
                 ))}
@@ -157,18 +172,13 @@ export default function AiAnalysisCard({ data, defaultExpanded = false }: AiAnal
             </div>
           )}
 
-          {/* listas de recomendações / alertas */}
-          {listEntries.map(k => (
+          {listEntries.map((k) => (
             <div key={k}>
-              <p className="text-[10px] uppercase tracking-wide text-slate-400 mb-1">
-                {k === 'recommendations' ? 'Recomendações' :
-                 k === 'warnings' ? 'Alertas' :
-                 k === 'improvements' ? 'Melhorias' : k}
-              </p>
+              <p className="eyebrow mb-1">{LIST_LABELS[k] ?? k}</p>
               <ul className="space-y-1">
                 {(data[k] as string[]).map((item, i) => (
-                  <li key={i} className="flex gap-2 text-xs text-slate-600 dark:text-slate-300">
-                    <span className="mt-0.5 h-3 w-3 shrink-0 text-primary-500">•</span>
+                  <li key={i} className="flex gap-2 text-xs text-text-2">
+                    <span className="mt-1.5 h-1 w-1 flex-shrink-0 rounded-full bg-accent" aria-hidden="true" />
                     {item}
                   </li>
                 ))}
@@ -176,21 +186,20 @@ export default function AiAnalysisCard({ data, defaultExpanded = false }: AiAnal
             </div>
           ))}
 
-          {/* campos desconhecidos — fallback legível */}
           {unknownEntries.length > 0 && (
-            <div className="space-y-1">
+            <dl className="space-y-1">
               {unknownEntries.map(([k, v]) => (
                 <div key={k} className="flex gap-2 text-xs">
-                  <span className="text-slate-400">{k.replace(/_/g, ' ')}:</span>
-                  <span className="text-slate-700 dark:text-slate-300">{String(v)}</span>
+                  <dt className="text-text-3">{k.replace(/_/g, ' ')}:</dt>
+                  <dd className="text-text-2">{String(v)}</dd>
                 </div>
               ))}
-            </div>
+            </dl>
           )}
 
-          {/* sem dados reconhecíveis — mostra JSON minificado como último recurso */}
-          {textEntries.length === 0 && numericEntries.length === 0 && !aiMarkers && listEntries.length === 0 && unknownEntries.length === 0 && (
-            <pre className="overflow-x-auto rounded-lg bg-slate-50 p-3 text-xs text-slate-600 dark:bg-slate-900 dark:text-slate-400">
+          {/* sem dados reconhecíveis: mostra o json como último recurso */}
+          {nothingRecognized && (
+            <pre className="overflow-x-auto rounded-control border border-border-subtle bg-surface-2 p-3 text-xs text-text-2">
               {JSON.stringify(data, null, 2)}
             </pre>
           )}

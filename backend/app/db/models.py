@@ -16,10 +16,14 @@ from sqlalchemy import (
     UniqueConstraint,
     func,
 )
+from sqlalchemy import JSON
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.db.base import Base
+
+# json genérico com jsonb no postgres: mantém os testes em sqlite e a produção indexável
+JSONVariant = JSON().with_variant(JSONB, "postgresql")
 
 
 class EngineMode(str, enum.Enum):
@@ -38,6 +42,8 @@ class User(Base):
     is_superadmin: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     height_cm: Mapped[float | None] = mapped_column(Float, nullable=True)
     birth_date: Mapped[date | None] = mapped_column(Date, nullable=True)
+    # sexo biológico (M ou F), usado em faixas de referência e na tmb
+    sex: Mapped[str | None] = mapped_column(String(1), nullable=True)
     totp_secret: Mapped[str | None] = mapped_column(String(64), nullable=True)
     is_totp_enabled: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
@@ -62,6 +68,21 @@ class User(Base):
     )
     doctor_shares: Mapped[list["DoctorShareToken"]] = relationship(
         "DoctorShareToken", back_populates="user", cascade="all, delete-orphan"
+    )
+    nutrition_goal: Mapped["NutritionGoal | None"] = relationship(
+        "NutritionGoal", back_populates="user", cascade="all, delete-orphan", uselist=False
+    )
+    meal_entries: Mapped[list["MealEntry"]] = relationship(
+        "MealEntry", back_populates="user", cascade="all, delete-orphan"
+    )
+    meal_favorites: Mapped[list["MealFavorite"]] = relationship(
+        "MealFavorite", back_populates="user", cascade="all, delete-orphan"
+    )
+    workout_sessions: Mapped[list["WorkoutSession"]] = relationship(
+        "WorkoutSession", back_populates="user", cascade="all, delete-orphan"
+    )
+    health_scores: Mapped[list["HealthScoreSnapshot"]] = relationship(
+        "HealthScoreSnapshot", cascade="all, delete-orphan"
     )
 
 
@@ -143,6 +164,62 @@ class ClinicalTest(Base):
     )
 
     user: Mapped["User"] = relationship("User", back_populates="clinical_tests")
+    # resultados normalizados derivados de extracted_data, removidos junto com o exame
+    results: Mapped[list["BiomarkerResult"]] = relationship(
+        "BiomarkerResult", back_populates="clinical_test", cascade="all, delete-orphan"
+    )
+
+
+class BiomarkerCatalog(Base):
+    __tablename__ = "biomarker_catalog"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
+    # código canônico estável, ex: GLICEMIA_JEJUM
+    code: Mapped[str] = mapped_column(String(40), unique=True, nullable=False, index=True)
+    display_name: Mapped[str] = mapped_column(String(120), nullable=False)
+    specialty: Mapped[str] = mapped_column(String(40), nullable=False, index=True)
+    unit: Mapped[str] = mapped_column(String(40), default="", nullable=False)
+    # nomes alternativos usados pelos laboratórios, já sem acento
+    aliases: Mapped[list] = mapped_column(JSONVariant, default=list, nullable=False)
+    ref_min_male: Mapped[float | None] = mapped_column(Float, nullable=True)
+    ref_max_male: Mapped[float | None] = mapped_column(Float, nullable=True)
+    ref_min_female: Mapped[float | None] = mapped_column(Float, nullable=True)
+    ref_max_female: Mapped[float | None] = mapped_column(Float, nullable=True)
+    # higher_better, lower_better ou in_range
+    polarity: Mapped[str] = mapped_column(String(20), default="in_range", nullable=False)
+    sort_order: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
+    )
+
+
+class BiomarkerResult(Base):
+    __tablename__ = "biomarker_results"
+    __table_args__ = (
+        Index("ix_biomarker_results_user_analyte_date", "user_id", "analyte_code", "measured_at"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
+    user_id: Mapped[int] = mapped_column(Integer, ForeignKey("users.id"), nullable=False, index=True)
+    clinical_test_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("clinical_tests.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    # nulo quando o nome do laudo não casa com nenhum analito do catálogo
+    analyte_code: Mapped[str | None] = mapped_column(
+        String(40), ForeignKey("biomarker_catalog.code"), nullable=True
+    )
+    raw_name: Mapped[str] = mapped_column(String(150), nullable=False)
+    value: Mapped[float] = mapped_column(Float, nullable=False)
+    unit: Mapped[str] = mapped_column(String(40), default="", nullable=False)
+    reference_range: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    ref_min: Mapped[float | None] = mapped_column(Float, nullable=True)
+    ref_max: Mapped[float | None] = mapped_column(Float, nullable=True)
+    status: Mapped[str | None] = mapped_column(String(10), nullable=True)
+    measured_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+    clinical_test: Mapped["ClinicalTest"] = relationship("ClinicalTest", back_populates="results")
 
 
 class RefreshToken(Base):
@@ -185,6 +262,8 @@ class DailyHabit(Base):
     water_ml: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     water_goal_ml: Mapped[int] = mapped_column(Integer, default=2500, nullable=False)
     sleep_hours: Mapped[float | None] = mapped_column(Float, nullable=True)
+    # duração em minutos, fonte do vitality score; sleep_hours é mantido em sincronia
+    sleep_minutes: Mapped[int | None] = mapped_column(Integer, nullable=True)
     sleep_quality: Mapped[int | None] = mapped_column(Integer, nullable=True)
     energy_level: Mapped[int | None] = mapped_column(Integer, nullable=True)
     workout_done: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
@@ -233,3 +312,150 @@ class DoctorShareToken(Base):
 
     user: Mapped["User"] = relationship("User", back_populates="doctor_shares")
 
+
+class NutritionGoal(Base):
+    __tablename__ = "nutrition_goals"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
+    # uma meta vigente por usuário
+    user_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("users.id"), nullable=False, unique=True, index=True
+    )
+    # cut, maintain ou bulk
+    objective: Mapped[str] = mapped_column(String(20), default="maintain", nullable=False)
+    activity_level: Mapped[str] = mapped_column(String(20), default="light", nullable=False)
+    kcal_target: Mapped[int] = mapped_column(Integer, nullable=False)
+    protein_g: Mapped[int] = mapped_column(Integer, nullable=False)
+    carbs_g: Mapped[int] = mapped_column(Integer, nullable=False)
+    fat_g: Mapped[int] = mapped_column(Integer, nullable=False)
+    # true quando o usuário digitou os macros em vez de aceitar o cálculo
+    is_custom: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
+    )
+
+    user: Mapped["User"] = relationship("User", back_populates="nutrition_goal")
+
+
+class MealFavorite(Base):
+    __tablename__ = "meal_favorites"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
+    user_id: Mapped[int] = mapped_column(Integer, ForeignKey("users.id"), nullable=False, index=True)
+    name: Mapped[str] = mapped_column(String(120), nullable=False)
+    meal_type: Mapped[str] = mapped_column(String(20), default="lanche", nullable=False)
+    kcal: Mapped[float] = mapped_column(Float, default=0, nullable=False)
+    protein_g: Mapped[float] = mapped_column(Float, default=0, nullable=False)
+    carbs_g: Mapped[float] = mapped_column(Float, default=0, nullable=False)
+    fat_g: Mapped[float] = mapped_column(Float, default=0, nullable=False)
+    use_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+    user: Mapped["User"] = relationship("User", back_populates="meal_favorites")
+
+
+class MealEntry(Base):
+    __tablename__ = "meal_entries"
+    __table_args__ = (
+        Index("ix_meal_entries_user_local_date", "user_id", "local_date"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
+    user_id: Mapped[int] = mapped_column(Integer, ForeignKey("users.id"), nullable=False, index=True)
+    eaten_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    # dia no fuso do usuário, para o diário não quebrar na virada de utc
+    local_date: Mapped[date] = mapped_column(Date, nullable=False)
+    meal_type: Mapped[str] = mapped_column(String(20), default="lanche", nullable=False)
+    description: Mapped[str] = mapped_column(String(255), nullable=False)
+    kcal: Mapped[float] = mapped_column(Float, default=0, nullable=False)
+    protein_g: Mapped[float] = mapped_column(Float, default=0, nullable=False)
+    carbs_g: Mapped[float] = mapped_column(Float, default=0, nullable=False)
+    fat_g: Mapped[float] = mapped_column(Float, default=0, nullable=False)
+    favorite_id: Mapped[int | None] = mapped_column(
+        Integer, ForeignKey("meal_favorites.id", ondelete="SET NULL"), nullable=True
+    )
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+    user: Mapped["User"] = relationship("User", back_populates="meal_entries")
+
+
+class Exercise(Base):
+    __tablename__ = "exercises"
+    __table_args__ = (
+        UniqueConstraint("user_id", "name", name="uq_exercises_user_name"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
+    # nulo nos exercícios globais do catálogo padrão
+    user_id: Mapped[int | None] = mapped_column(Integer, ForeignKey("users.id"), nullable=True, index=True)
+    name: Mapped[str] = mapped_column(String(120), nullable=False)
+    muscle_group: Mapped[str] = mapped_column(String(30), default="outros", nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class WorkoutSession(Base):
+    __tablename__ = "workout_sessions"
+    __table_args__ = (
+        Index("ix_workout_sessions_user_local_date", "user_id", "local_date"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
+    user_id: Mapped[int] = mapped_column(Integer, ForeignKey("users.id"), nullable=False, index=True)
+    performed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    # dia no fuso do usuário, base do agrupamento semanal
+    local_date: Mapped[date] = mapped_column(Date, nullable=False)
+    # forca, cardio, mobilidade ou esporte
+    type: Mapped[str] = mapped_column(String(20), default="forca", nullable=False)
+    duration_min: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    # esforço percebido de 1 a 10
+    rpe: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    notes: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
+    )
+
+    user: Mapped["User"] = relationship("User", back_populates="workout_sessions")
+    sets: Mapped[list["WorkoutSet"]] = relationship(
+        "WorkoutSet", back_populates="session", cascade="all, delete-orphan", order_by="WorkoutSet.set_index"
+    )
+
+
+class WorkoutSet(Base):
+    __tablename__ = "workout_sets"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
+    session_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("workout_sessions.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    exercise_id: Mapped[int] = mapped_column(Integer, ForeignKey("exercises.id"), nullable=False, index=True)
+    set_index: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    reps: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    load_kg: Mapped[float | None] = mapped_column(Float, nullable=True)
+    distance_m: Mapped[float | None] = mapped_column(Float, nullable=True)
+    duration_s: Mapped[int | None] = mapped_column(Integer, nullable=True)
+
+    session: Mapped["WorkoutSession"] = relationship("WorkoutSession", back_populates="sets")
+    exercise: Mapped["Exercise"] = relationship("Exercise")
+
+
+class HealthScoreSnapshot(Base):
+    __tablename__ = "health_score_snapshots"
+    __table_args__ = (
+        UniqueConstraint("user_id", "date", name="uq_health_score_user_date"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
+    user_id: Mapped[int] = mapped_column(Integer, ForeignKey("users.id"), nullable=False, index=True)
+    date: Mapped[date] = mapped_column(Date, nullable=False, index=True)
+    # nulo quando nenhum pilar tinha dados no dia
+    score: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    coverage: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    # decomposição por pilar, com as entradas usadas no cálculo
+    components: Mapped[list] = mapped_column(JSONVariant, default=list, nullable=False)
+    algo_version: Mapped[str] = mapped_column(String(10), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
+    )

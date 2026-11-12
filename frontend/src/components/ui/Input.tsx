@@ -13,7 +13,7 @@ const Input = forwardRef<HTMLInputElement, InputProps>(
 
     return (
       <div className="flex flex-col gap-1.5">
-        <label htmlFor={inputId} className="text-sm font-medium text-slate-300">
+        <label htmlFor={inputId} className="text-sm font-medium text-text-2">
           {label}
         </label>
 
@@ -22,11 +22,11 @@ const Input = forwardRef<HTMLInputElement, InputProps>(
             ref={ref}
             id={inputId}
             className={[
-              'min-h-11 w-full rounded-lg border bg-white/[0.03] px-3 py-2.5 text-sm text-slate-100 outline-none transition',
-              'placeholder:text-slate-500',
-              'focus:border-sky-500/50 focus:ring-2 focus:ring-sky-500/20',
+              'min-h-11 w-full rounded-lg border bg-surface-0/50 px-3 py-2.5 text-sm text-text-1 outline-none transition',
+              'placeholder:text-text-3',
+              'focus:border-accent/30 focus:ring-2 focus:ring-accent/30',
               'disabled:cursor-not-allowed disabled:opacity-60',
-              error ? 'border-rose-500/50' : 'border-white/10',
+              error ? 'border-alert/25' : 'border-border-strong',
               suffix ? 'pr-10' : '',
               className,
             ]
@@ -39,8 +39,8 @@ const Input = forwardRef<HTMLInputElement, InputProps>(
           )}
         </div>
 
-        {error && <p className="text-xs text-rose-400">{error}</p>}
-        {helpText && !error && <p className="text-xs text-slate-500">{helpText}</p>}
+        {error && <p className="text-xs text-alert">{error}</p>}
+        {helpText && !error && <p className="text-xs text-text-3">{helpText}</p>}
       </div>
     )
   },

@@ -1,205 +1,190 @@
 'use client'
 
-import { useEffect, useState } from 'react'
-import {
-  Activity,
-  AlertCircle,
-  CheckCircle2,
-  ChevronRight,
-  Droplets,
-  Flame,
-  ListTodo,
-  RotateCw,
-  Scale,
-  Sparkles,
-  Stethoscope,
-} from 'lucide-react'
+import { useCallback, useEffect, useState } from 'react'
+import { Activity, ClipboardList, Droplets, RotateCw, Scale, Stethoscope } from 'lucide-react'
 
+import { extractErrorMessage } from '@/lib/api'
 import { getExecutiveSummary } from '@/lib/services/assistantService'
 import type { ExecutiveSummaryResponse } from '@/types'
 import { Skeleton } from '@/components/ui/Skeleton'
+import SegmentedControl from '@/components/ui/SegmentedControl'
+import { CARD, ICON_BUTTON, SECONDARY_BUTTON } from '@/components/ui/formStyles'
 
-const STATUS_CONFIG = {
-  otimo: {
-    bg: 'bg-emerald-500/10 border-emerald-500/20 text-emerald-300',
-    dot: 'bg-emerald-400',
-    label: 'Excelente',
-  },
-  estavel: {
-    bg: 'bg-sky-500/10 border-sky-500/20 text-sky-300',
-    dot: 'bg-sky-400',
-    label: 'Estável',
-  },
-  atencao: {
-    bg: 'bg-amber-500/10 border-amber-500/20 text-amber-300',
-    dot: 'bg-amber-400',
-    label: 'Atenção Requerida',
-  },
+type View = 'dominios' | 'acoes'
+
+// classes literais por status, alinhadas aos tokens semânticos
+const STATUS_CONFIG: Record<ExecutiveSummaryResponse['overall_status'], { classes: string; dot: string; label: string }> = {
+  otimo: { classes: 'border-ok/25 bg-ok-soft text-ok', dot: 'bg-ok', label: 'Excelente' },
+  estavel: { classes: 'border-accent/25 bg-accent-soft text-accent', dot: 'bg-accent', label: 'Estável' },
+  atencao: { classes: 'border-warn/25 bg-warn-soft text-warn', dot: 'bg-warn', label: 'Requer atenção' },
 }
+
+const DOMAINS = [
+  { key: 'physical_insights', label: 'Evolução física', icon: Scale },
+  { key: 'clinical_insights', label: 'Marcadores clínicos', icon: Activity },
+  { key: 'habits_insights', label: 'Hidratação e hábitos', icon: Droplets },
+] as const
 
 interface ExecutiveSummaryCardProps {
   onOpenQuestions?: () => void
 }
 
+// RENDERIZA A SINTESE CLINICA CRUZANDO EVOLUCAO FISICA, EXAMES E HABITOS
 export default function ExecutiveSummaryCard({ onOpenQuestions }: ExecutiveSummaryCardProps = {}) {
   const [summary, setSummary] = useState<ExecutiveSummaryResponse | null>(null)
   const [loading, setLoading] = useState(true)
   const [refreshing, setRefreshing] = useState(false)
-  const [activeTab, setActiveTab] = useState<'geral' | 'acao'>('geral')
+  const [error, setError] = useState<string | null>(null)
+  const [view, setView] = useState<View>('dominios')
 
-  async function loadSummary(isRefresh = false) {
+  const loadSummary = useCallback(async (isRefresh = false) => {
     if (isRefresh) setRefreshing(true)
-    else setLoading(true)
-
     try {
-      const data = await getExecutiveSummary()
-      setSummary(data)
-    } catch {
-      // falha silenciosa em caso de offline
+      setSummary(await getExecutiveSummary())
+      setError(null)
+    } catch (err) {
+      console.error('[executive-summary] falha ao carregar síntese', err)
+      setError(extractErrorMessage(err))
     } finally {
       setLoading(false)
       setRefreshing(false)
     }
-  }
+  }, [])
 
   useEffect(() => {
     loadSummary()
-  }, [])
+  }, [loadSummary])
 
   if (loading) {
     return (
-      <div className="rounded-2xl border border-white/[0.06] bg-slate-900/60 p-6 shadow-sm backdrop-blur-sm">
-        <div className="flex items-center justify-between mb-4">
-          <Skeleton className="h-6 w-52 rounded-lg" />
+      <div className={`${CARD} p-6`} aria-busy="true" aria-label="Carregando síntese clínica">
+        <div className="mb-5 flex items-center justify-between">
+          <Skeleton className="h-5 w-48" />
           <Skeleton className="h-6 w-24 rounded-full" />
         </div>
-        <Skeleton className="h-14 w-full rounded-xl mb-3" />
-        <Skeleton className="h-20 w-full rounded-xl" />
+        <Skeleton className="mb-4 h-6 w-3/4" />
+        <div className="grid gap-3 md:grid-cols-3">
+          {[1, 2, 3].map((i) => (
+            <Skeleton key={i} className="h-24 rounded-control" />
+          ))}
+        </div>
       </div>
     )
   }
 
-  if (!summary) return null
+  if (!summary) {
+    return (
+      <div className={`${CARD} flex flex-wrap items-center justify-between gap-3 p-5`} role="alert">
+        <div>
+          <p className="text-sm font-medium text-text-1">Síntese clínica indisponível</p>
+          <p className="mt-0.5 text-xs text-text-3">{error ?? 'Tente novamente em instantes.'}</p>
+        </div>
+        <button type="button" onClick={() => loadSummary(true)} disabled={refreshing} className={SECONDARY_BUTTON}>
+          <RotateCw className={`h-3.5 w-3.5 ${refreshing ? 'animate-spin' : ''}`} aria-hidden="true" />
+          Tentar novamente
+        </button>
+      </div>
+    )
+  }
 
-  const statusInfo = STATUS_CONFIG[summary.overall_status] || STATUS_CONFIG.estavel
+  const status = STATUS_CONFIG[summary.overall_status] ?? STATUS_CONFIG.estavel
+  const generatedAt = new Date(summary.generated_at).toLocaleString('pt-BR', {
+    day: '2-digit',
+    month: 'short',
+    hour: '2-digit',
+    minute: '2-digit',
+  })
 
   return (
-    <div className="relative overflow-hidden rounded-3xl border border-sky-500/20 bg-gradient-to-br from-slate-900/90 via-slate-900/60 to-sky-950/20 p-6 shadow-xl backdrop-blur-md">
-      {/* efeito de brilho sutil */}
-      <div className="pointer-events-none absolute -right-16 -top-16 h-48 w-48 rounded-full bg-sky-500/10 blur-3xl" />
-
-      {/* cabeçalho */}
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="flex items-center gap-2.5">
-          <span className="flex h-8 w-8 items-center justify-center rounded-xl bg-sky-500/10 text-sky-400 ring-1 ring-sky-500/20">
-            <Sparkles className="h-4 w-4" />
-          </span>
-          <div>
-            <h2 className="text-sm font-bold uppercase tracking-wider text-sky-400">
-              Resumo Executivo de Saúde por IA
-            </h2>
-            <p className="text-xs text-slate-400">Síntese unificada física, clínica e comportamental</p>
-          </div>
+    <section className={`${CARD} p-6`} aria-labelledby="executive-summary-title">
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div className="min-w-0">
+          <h2 id="executive-summary-title" className="text-sm font-semibold text-text-1">
+            Síntese Clínica Integrada
+          </h2>
+          <p className="mt-0.5 text-xs text-text-3">Evolução física, exames laboratoriais e hábitos dos últimos registros.</p>
         </div>
 
         <div className="flex items-center gap-2">
-          {onOpenQuestions && (
-            <button
-              onClick={onOpenQuestions}
-              className="inline-flex items-center gap-1.5 rounded-xl border border-sky-500/30 bg-sky-500/10 px-3 py-1.5 text-xs font-medium text-sky-300 transition hover:bg-sky-500/20"
-            >
-              <Stethoscope className="h-3.5 w-3.5" />
-              <span>Perguntas p/ Consulta</span>
-            </button>
-          )}
-          <span className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-semibold ${statusInfo.bg}`}>
-            <span className={`h-2 w-2 rounded-full ${statusInfo.dot}`} />
-            {statusInfo.label}
+          <span className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-medium ${status.classes}`}>
+            <span className={`h-1.5 w-1.5 rounded-full ${status.dot}`} aria-hidden="true" />
+            {status.label}
           </span>
           <button
+            type="button"
             onClick={() => loadSummary(true)}
             disabled={refreshing}
-            title="Recalcular resumo"
-            className="flex h-8 w-8 items-center justify-center rounded-lg text-slate-400 transition hover:bg-white/5 hover:text-white disabled:opacity-50"
+            aria-label="Recalcular síntese"
+            title="Recalcular síntese"
+            className={ICON_BUTTON}
           >
-            <RotateCw className={`h-3.5 w-3.5 ${refreshing ? 'animate-spin' : ''}`} />
+            <RotateCw className={`h-3.5 w-3.5 ${refreshing ? 'animate-spin' : ''}`} aria-hidden="true" />
           </button>
         </div>
       </div>
 
-      {/* manchete */}
-      <div className="mt-4 rounded-2xl border border-white/[0.04] bg-white/[0.02] p-4">
-        <h3 className="text-base sm:text-lg font-bold text-white tracking-tight">
-          "{summary.summary_headline}"
-        </h3>
+      <p className="mt-5 text-base font-medium leading-snug tracking-tight text-text-1 sm:text-lg">
+        {summary.summary_headline}
+      </p>
+
+      {error && (
+        <p className="mt-2 text-xs text-warn" role="status">
+          Não foi possível atualizar agora; exibindo a última síntese.
+        </p>
+      )}
+
+      <div className="mt-5 flex flex-wrap items-center justify-between gap-3">
+        <SegmentedControl<View>
+          label="Visualização da síntese"
+          value={view}
+          onChange={setView}
+          options={[
+            { value: 'dominios', label: 'Por domínio' },
+            { value: 'acoes', label: `Plano da semana (${summary.action_plan.length})` },
+          ]}
+        />
+        {onOpenQuestions && (
+          <button type="button" onClick={onOpenQuestions} className={SECONDARY_BUTTON}>
+            <Stethoscope className="h-3.5 w-3.5" aria-hidden="true" />
+            Preparar consulta
+          </button>
+        )}
       </div>
 
-      {/* seletor de visualização */}
-      <div className="mt-4 flex gap-2 border-b border-white/[0.06] pb-2 text-xs">
-        <button
-          onClick={() => setActiveTab('geral')}
-          className={`pb-1 font-semibold transition ${
-            activeTab === 'geral'
-              ? 'border-b-2 border-sky-400 text-sky-300'
-              : 'text-slate-400 hover:text-slate-200'
-          }`}
-        >
-          Visão Geral por Domínio
-        </button>
-        <button
-          onClick={() => setActiveTab('acao')}
-          className={`pb-1 font-semibold transition ${
-            activeTab === 'acao'
-              ? 'border-b-2 border-sky-400 text-sky-300'
-              : 'text-slate-400 hover:text-slate-200'
-          }`}
-        >
-          Plano de Ação Semanal ({summary.action_plan.length})
-        </button>
-      </div>
-
-      {activeTab === 'geral' ? (
-        <div className="mt-4 grid grid-cols-1 md:grid-cols-3 gap-3">
-          {/* Físico */}
-          <div className="rounded-2xl border border-white/[0.04] bg-slate-900/50 p-4">
-            <div className="flex items-center gap-2 mb-2 text-xs font-semibold text-slate-400 uppercase tracking-wider">
-              <Scale className="h-4 w-4 text-sky-400" /> Evolução Física
-            </div>
-            <p className="text-xs leading-relaxed text-slate-300">
-              {summary.physical_insights}
-            </p>
-          </div>
-
-          {/* Clínico */}
-          <div className="rounded-2xl border border-white/[0.04] bg-slate-900/50 p-4">
-            <div className="flex items-center gap-2 mb-2 text-xs font-semibold text-slate-400 uppercase tracking-wider">
-              <Activity className="h-4 w-4 text-emerald-400" /> Marcadores Clínicos
-            </div>
-            <p className="text-xs leading-relaxed text-slate-300">
-              {summary.clinical_insights}
-            </p>
-          </div>
-
-          {/* Hábitos */}
-          <div className="rounded-2xl border border-white/[0.04] bg-slate-900/50 p-4">
-            <div className="flex items-center gap-2 mb-2 text-xs font-semibold text-slate-400 uppercase tracking-wider">
-              <Droplets className="h-4 w-4 text-blue-400" /> Hidratação & Hábitos
-            </div>
-            <p className="text-xs leading-relaxed text-slate-300">
-              {summary.habits_insights}
-            </p>
-          </div>
-        </div>
-      ) : (
-        <div className="mt-4 rounded-2xl border border-white/[0.04] bg-slate-900/50 p-4 space-y-2.5">
-          {summary.action_plan.map((action, idx) => (
-            <div key={idx} className="flex items-start gap-2.5 text-xs text-slate-300">
-              <CheckCircle2 className="h-4 w-4 flex-shrink-0 text-emerald-400 mt-0.5" />
-              <span>{action}</span>
+      {view === 'dominios' ? (
+        <div className="mt-4 grid gap-3 md:grid-cols-3">
+          {DOMAINS.map(({ key, label, icon: Icon }) => (
+            <div key={key} className="rounded-control border border-border-subtle bg-surface-0/50 p-4">
+              <p className="eyebrow flex items-center gap-1.5">
+                <Icon className="h-3.5 w-3.5 text-text-3" aria-hidden="true" />
+                {label}
+              </p>
+              <p className="mt-2 text-xs leading-relaxed text-text-2">{summary[key]}</p>
             </div>
           ))}
         </div>
+      ) : (
+        <ol className="mt-4 divide-y divide-border-subtle rounded-control border border-border-subtle bg-surface-0/50">
+          {summary.action_plan.length === 0 && (
+            <li className="flex items-center gap-2 px-4 py-3 text-xs text-text-3">
+              <ClipboardList className="h-3.5 w-3.5" aria-hidden="true" />
+              Nenhuma ação sugerida para esta semana.
+            </li>
+          )}
+          {summary.action_plan.map((action, index) => (
+            <li key={action} className="flex items-start gap-3 px-4 py-3 text-xs text-text-2">
+              <span className="metric flex h-5 w-5 flex-shrink-0 items-center justify-center rounded-full border border-accent/30 text-[10px] font-semibold text-accent">
+                {index + 1}
+              </span>
+              <span className="pt-0.5 leading-relaxed">{action}</span>
+            </li>
+          ))}
+        </ol>
       )}
-    </div>
+
+      <p className="mt-4 text-[11px] text-text-3">
+        Atualizada em {generatedAt}. {summary.disclaimer}
+      </p>
+    </section>
   )
 }

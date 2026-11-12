@@ -2,10 +2,10 @@
 
 > Plataforma web de rastreamento de saúde pessoal — evolução física, exames clínicos com extração automatizada via IA (local ou LLM), comparador visual antes/depois, calculadora metabólica, assistente conversacional e relatório médico consolidado.
 
-![Versão](https://img.shields.io/badge/version-v3.3.0-blue)
+![Versão](https://img.shields.io/badge/version-v4.0.0-blue)
 ![Build Status](https://img.shields.io/badge/build-passing-brightgreen)
 ![CI/CD](https://img.shields.io/badge/CI%2FCD-GitHub_Actions-blue?logo=github-actions)
-![Tests](https://img.shields.io/badge/tests-36%20passed-success)
+![Tests](https://img.shields.io/badge/tests-108%20passed-success)
 ![License](https://img.shields.io/badge/license-MIT-blue)
 ![Python](https://img.shields.io/badge/python-3.12-3776AB?logo=python&logoColor=white)
 ![Node](https://img.shields.io/badge/node-20.x-339933?logo=node.js&logoColor=white)
@@ -47,7 +47,8 @@
 | pdfplumber | 0.11.4 | Extração de texto de laudos em PDF |
 | Pillow | 11.0.0 | Processamento e validação de imagens |
 | OpenAI SDK | 1.57.0 | Suporte a OpenAI/Gemini com timeout resiliente (30s) e retries (2) |
-| Pytest | 8.3.4 | Suíte completa com 36 testes automatizados e banco isolado |
+| boto3 | 1.35.76 | Storage de uploads em S3 / Cloudflare R2 com URLs pré-assinadas |
+| Pytest | 8.3.4 | Suíte completa com 108 testes automatizados e banco isolado |
 
 ### Infra & CI/CD
 | Tecnologia | Versão | Função |
@@ -79,6 +80,35 @@
 - **Timeline Longitudinal Interativa (`BiomarkerEvolutionChart`):** Gráfico temporal com seletor de analitos (Colesterol, Glicemia, Creatinina, TSH, etc.), áreas sombreadas de referência clínica (mín/máx), detecção de tendências e alertas visuais.
 - **Motor de Tendências (`biomarker_trends`):** Calcula deltas percentuais ($\Delta\%$) entre exames consecutivos e gera alertas preventivos automáticos para variações relevantes (>15%).
 - **Garantia Human-in-the-loop:** Validação com schema tipado `ClinicalDataUpdate` exigindo dados completos antes de confirmar o exame.
+
+**Design System & Navegação (v4.0)**
+- Tokens semânticos no bloco `@theme` de `globals.css` (Tailwind v4): superfícies, texto, marca e status semafórico (`ok`, `warn`, `alert`, `info`).
+- Primitivos de telemetria: `TelemetryCard`, `DeltaChip` (cor pela polaridade da métrica, não pelo sinal: LDL caindo é favorável, HDL caindo não), `RangeBar`, `Skeleton` e `EmptyState`.
+- Sidebar colapsável no desktop, barra inferior com botão `+` no mobile/PWA e **Command Menu** (`Ctrl+K` / `Cmd+K`) em `<dialog>` nativo com padrão combobox acessível, sem dependências externas.
+- Gráficos com tooltips contextuais (faixa de referência, status e deltas) e presets de período (3M, 6M, 1A, Tudo).
+
+**Catálogo Clínico & Painéis por Especialidade**
+- `biomarker_catalog`: 35 analitos canônicos com especialidade, aliases, faixas por sexo e polaridade. Nomes diferentes do mesmo analito ("Glicose", "Glicemia de jejum") são unificados.
+- `biomarker_results`: um registro por analito de cada laudo, derivado do JSON bruto e regravado a cada validação. A faixa impressa no laudo prevalece sobre a do catálogo.
+- Abas por especialidade (Hematologia, Lipídico, Metabólico, Tireoide, Hepático, Renal, Vitaminas e Minerais, Inflamação) com posição do valor na faixa e variação contra o exame anterior.
+- Tendências e cruzamento farmacológico passam a parear por `analyte_code`.
+
+**Nutrição & Macronutrientes**
+- `services/metabolic.py` centraliza TMB (Mifflin-St Jeor), TDEE e a divisão em macros: proteína 2,0 g/kg no emagrecimento e 1,8 g/kg nos demais, gordura 0,8 g/kg com piso de 20% das calorias, carboidrato fechando a meta.
+- Diário de refeições por dia local, favoritos com registro em um toque e resumo de adesão dos últimos 7 dias.
+
+**Treinos & Correlação Corporal**
+- Log simplificado (exercício, séries, repetições, carga) com catálogo padrão e exercícios próprios.
+- Volume semanal e por grupo muscular; correlação de Pearson entre volume e variação de massa muscular e de peso, exibida somente a partir de 6 intervalos pareados e sempre descrita como associação, não causa.
+
+**Vitality Score Explicável**
+- Motor determinístico e versionado (`services/vitality_score.py`), sem LLM: Sono 25%, Exames 25%, Treino 20%, Hidratação 15%, Nutrição 15%.
+- Pilar sem dados não pune: o peso é redistribuído proporcionalmente e a tela informa a cobertura. As contribuições são inteiras e somam exatamente o índice.
+- Só exames validados entram no cálculo. Snapshot diário em `health_score_snapshots` para auditoria.
+
+**Storage de Uploads (local ou S3 / Cloudflare R2)**
+- `STORAGE_BACKEND=local|s3` escolhe o backend sem mudar código. Com S3, `/uploads/...` mantém as checagens de autenticação e propriedade e responde `307` para uma URL pré-assinada de curta duração.
+- `python -m scripts.migrate_uploads_to_s3` copia os arquivos locais para o bucket com conferência de checksum.
 
 **Registro Diário de Hábitos & Hidratação**
 - Persistência estruturada no PostgreSQL (`DailyHabit`) com metas personalizadas de ingestão hídrica.
@@ -132,11 +162,28 @@
 | GET | `/api/v1/physical/{id}` | Cookie | — | Detalhes da medição física (com isolamento IDOR) |
 | DELETE | `/api/v1/physical/{id}` | Cookie | — | Remove medição e arquivo associado |
 | GET | `/api/v1/clinical/` | Cookie (limit max: 100) | — | Lista exames clínicos com paginação |
-| GET | `/api/v1/clinical/biomarkers/timeline` | Cookie | — | Timeline longitudinal agrupada com faixas de referência |
+| GET | `/api/v1/clinical/biomarkers/timeline` | Cookie | — | Timeline longitudinal; aceita `?specialty=` |
 | POST | `/api/v1/clinical/` | Cookie | 15/min (IP) | Cria exame e executa extração inicial |
 | GET | `/api/v1/clinical/{id}` | Cookie | — | Detalhes do exame clínico (com isolamento IDOR) |
 | PATCH | `/api/v1/clinical/{id}/data` | Cookie | — | Validação manual estrita (`is_validated = True`) |
 | DELETE | `/api/v1/clinical/{id}` | Cookie | — | Remove exame e laudo original |
+| GET | `/api/v1/clinical/biomarkers/catalog` | Cookie | — | Catálogo de analitos com faixas resolvidas pelo sexo do usuário |
+| GET | `/api/v1/clinical/panels` | Cookie | — | Último resultado de cada analito agrupado por especialidade |
+| GET | `/api/v1/nutrition/profile` | Cookie | — | TMB, TDEE e metas de macros dos três objetivos |
+| GET / PUT / DELETE | `/api/v1/nutrition/goals` | Cookie | — | Meta nutricional vigente (calculada ou personalizada) |
+| GET / POST | `/api/v1/nutrition/meals` | Cookie | — | Diário de refeições do dia com totais e saldo |
+| PATCH / DELETE | `/api/v1/nutrition/meals/{id}` | Cookie | — | Edita ou remove refeição |
+| GET | `/api/v1/nutrition/summary` | Cookie | — | Totais diários e adesão à meta |
+| GET / POST | `/api/v1/nutrition/favorites` | Cookie | — | Refeições favoritas |
+| POST | `/api/v1/nutrition/favorites/{id}/log` | Cookie | — | Registra um favorito no diário |
+| DELETE | `/api/v1/nutrition/favorites/{id}` | Cookie | — | Remove favorito |
+| GET / POST | `/api/v1/training/exercises` | Cookie | — | Catálogo padrão e exercícios do usuário |
+| GET / POST | `/api/v1/training/sessions` | Cookie | — | Sessões de treino com séries |
+| GET / DELETE | `/api/v1/training/sessions/{id}` | Cookie | — | Detalha ou remove sessão |
+| GET | `/api/v1/training/summary` | Cookie | — | Volume semanal e por grupo muscular |
+| GET | `/api/v1/training/correlation` | Cookie | — | Correlação do volume com massa muscular e peso |
+| GET | `/api/v1/score/today` | Cookie | — | Vitality Score do dia com decomposição por pilar |
+| GET | `/api/v1/score/history` | Cookie | — | Série diária do índice |
 | GET | `/api/v1/habits/daily/today` | Cookie | — | Consulta status de hidratação e hábitos do dia |
 | POST | `/api/v1/habits/water/increment` | Cookie | — | Incrementa ingestão de água (+250ml, etc.) |
 | POST | `/api/v1/habits/water/set` | Cookie | — | Define quantidade e meta exata de água |
@@ -164,7 +211,7 @@
 | GET | `/api/v1/admin/users/{id}/config` | Superadmin | — | Configuração de IA de usuário específico |
 | POST | `/api/v1/admin/users/{id}/config` | Superadmin | — | Atualiza configuração de IA de usuário específico |
 | GET | `/health` | Pública | — | Healthcheck dos containers |
-| GET | `/uploads/{subfolder}/{filename}` | Cookie + IDOR check | — | Acesso seguro a fotos e laudos PDF |
+| GET | `/uploads/{tipo}/{user_id}/{filename}` | Cookie + IDOR check | — | Fotos e laudos; com S3 responde 307 para URL pré-assinada |
 
 ---
 
@@ -181,6 +228,16 @@ Preencha os campos obrigatórios no `.env`:
 # Gerar com: python -c "import secrets; print(secrets.token_hex(32))"
 SECRET_KEY=<chave-hex-64-caracteres>
 POSTGRES_PASSWORD=<senha-segura>
+```
+
+Para guardar os uploads em S3 ou Cloudflare R2 em vez do volume Docker:
+```env
+STORAGE_BACKEND=s3
+S3_BUCKET=<bucket>
+S3_ENDPOINT_URL=https://<account_id>.r2.cloudflarestorage.com   # vazio na AWS
+S3_REGION=auto                                                  # região do bucket na AWS
+S3_ACCESS_KEY_ID=<chave>
+S3_SECRET_ACCESS_KEY=<segredo>
 ```
 
 ### 2. Suba os containers com Docker Compose
@@ -200,7 +257,7 @@ docker compose up --build -d
 
 ## Testes Automatizados & Qualidade
 
-O backend conta com **26 testes automatizados** utilizando `pytest` e banco SQLite in-memory:
+O backend conta com **108 testes automatizados** utilizando `pytest` e banco SQLite in-memory:
 
 ```bash
 # Executar suíte de testes do backend
@@ -242,9 +299,13 @@ npm run build
 - [x] **Alertas de Tendências de Biomarcadores**
 - [x] **Performance Frontend** (Lazy loading de gráficos Recharts e memoização de listas)
 - [x] **Navegação mobile responsiva com menu hambúrguer**
+- [x] **Design system, sidebar, barra inferior e Command Menu** (v4.0)
+- [x] **Catálogo clínico e painéis por especialidade** (v4.0)
+- [x] **Nutrição e macros, treinos e Vitality Score explicável** (v4.0)
+- [x] **Abstração de storage com suporte a S3 / Cloudflare R2** (v4.0)
 
 ### Futuros 📅
-- [ ] **Object storage** (Migrar uploads de volume Docker para Cloudflare R2 / AWS S3)
+- [ ] **Migração dos uploads de produção para o bucket** (suporte pronto; falta provisionar bucket e rodar o script)
 - [ ] **Fila persistente para IA** (Celery + Redis com suporte a retries duráveis)
 - [ ] **Banco gerenciado em produção** (Supabase, Neon ou AWS RDS)
 - [ ] **Observabilidade com Prometheus + Grafana**
@@ -287,7 +348,7 @@ sistema-saude/
 │   │   │   └── storage.py            # Uploads com validação MIME e corte de 10MB
 │   │   ├── config.py
 │   │   └── main.py                   # Lifespan, middlewares, uploads seguros
-│   ├── tests/                        # Suíte de testes Pytest (26 testes)
+│   ├── tests/                        # Suíte de testes Pytest (108 testes)
 │   │   ├── conftest.py               # Fixtures SQLite e TestClient
 │   │   ├── test_auth_endpoints.py
 │   │   ├── test_clinical_endpoints.py

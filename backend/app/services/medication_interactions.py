@@ -1,39 +1,51 @@
 from typing import Any
 
+from app.services.biomarker_catalog import STATIC_INDEX, CatalogIndex, parse_numeric
+
 
 # ANALISA INTERACOES E CORRELACOES CLINICAS ENTRE MEDICAMENTOS E BIOMARCADORES
 def analyze_medication_biomarker_interactions(
     markers: list[dict[str, Any]],
     medications: list[Any],
+    index: CatalogIndex | None = None,
 ) -> list[dict[str, str]]:
     alerts: list[dict[str, str]] = []
 
     if not markers or not medications:
         return alerts
 
+    catalog = index or STATIC_INDEX
+
     # normaliza nomes de medicamentos e suplementos ativos
     active_meds = [m for m in medications if getattr(m, "is_active", True)]
     med_names = [getattr(m, "name", "").lower() for m in active_meds]
 
-    def has_med(pattern: str) -> bool:
-        return any(pattern in name for name in med_names)
+    def has_med(*patterns: str) -> bool:
+        return any(pattern in name for name in med_names for pattern in patterns)
 
-    # mapeamento de marcadores por nome normalizado
-    marker_map: dict[str, dict[str, Any]] = {}
+    # indexa os marcadores pelo código do analito; o nome bruto fica como reserva
+    by_code: dict[str, dict[str, Any]] = {}
+    by_name: dict[str, dict[str, Any]] = {}
     for m in markers:
-        name = m.get("name", "").lower()
-        marker_map[name] = m
+        name = m.get("name", "")
+        code = m.get("analyte_code") or catalog.resolve(name)
+        if code:
+            by_code.setdefault(code, m)
+        by_name[name.lower()] = m
 
-    def find_marker(*aliases: str) -> dict[str, Any] | None:
+    def find_marker(*codes: str, aliases: tuple[str, ...] = ()) -> dict[str, Any] | None:
+        for code in codes:
+            if code in by_code:
+                return by_code[code]
         for alias in aliases:
-            for k, val in marker_map.items():
-                if alias in k:
-                    return val
+            for name, marker in by_name.items():
+                if alias in name:
+                    return marker
         return None
 
     # 1. creatina e creatinina
     if has_med("creatina"):
-        creatinina = find_marker("creatinina")
+        creatinina = find_marker("CREATININA")
         if creatinina and creatinina.get("status") in ("alto", "normal"):
             alerts.append({
                 "marker": creatinina.get("name", "Creatinina"),
@@ -46,13 +58,9 @@ def analyze_medication_biomarker_interactions(
             })
 
     # 2. estatinas e enzimas hepaticas ou musculares
-    statin_found = any(s in name for name in med_names for s in ("estatina", "atorvastatina", "sinvastatina", "rosuvastatina"))
-    if statin_found:
-        cpk = find_marker("cpk", "creatina quinase")
-        tgo = find_marker("tgo", "ast")
-        tgp = find_marker("tgp", "alt")
-
-        if (cpk and cpk.get("status") == "alto") or (tgo and tgo.get("status") == "alto") or (tgp and tgp.get("status") == "alto"):
+    if has_med("estatina", "atorvastatina", "sinvastatina", "rosuvastatina"):
+        enzymes = [find_marker("CPK"), find_marker("AST"), find_marker("ALT")]
+        if any(marker and marker.get("status") == "alto" for marker in enzymes):
             alerts.append({
                 "marker": "CPK / Transaminases",
                 "medication": "Estatina",
@@ -64,28 +72,23 @@ def analyze_medication_biomarker_interactions(
             })
 
     # 3. vitamina d suplementada e niveis sericos
-    if has_med("vitamina d") or has_med("colecalciferol"):
-        vit_d = find_marker("vitamina d", "25-hidroxi", "calcidiol")
-        if vit_d:
-            val = vit_d.get("value")
-            try:
-                num = float(str(val).replace(",", "."))
-                if num >= 70 or vit_d.get("status") == "alto":
-                    alerts.append({
-                        "marker": vit_d.get("name", "Vitamina D"),
-                        "medication": "Suplemento de Vitamina D",
-                        "severity": "atencao",
-                        "message": (
-                            f"Vitamina D serica em patamar elevado ({num} ng/mL) com suplementacao ativa. "
-                            "Verifique com o medico a necessidade de reduzir a dose de manutencao para evitar hipercalcemia."
-                        ),
-                    })
-            except (ValueError, TypeError):
-                pass
+    if has_med("vitamina d", "colecalciferol"):
+        vit_d = find_marker("VITAMINA_D")
+        num = parse_numeric(vit_d.get("value")) if vit_d else None
+        if vit_d and num is not None and (num >= 70 or vit_d.get("status") == "alto"):
+            alerts.append({
+                "marker": vit_d.get("name", "Vitamina D"),
+                "medication": "Suplemento de Vitamina D",
+                "severity": "atencao",
+                "message": (
+                    f"Vitamina D serica em patamar elevado ({num} ng/mL) com suplementacao ativa. "
+                    "Verifique com o medico a necessidade de reduzir a dose de manutencao para evitar hipercalcemia."
+                ),
+            })
 
     # 4. suplemento de ferro e ferritina
-    if has_med("ferro") or has_med("sulfato ferroso"):
-        ferritina = find_marker("ferritina")
+    if has_med("ferro", "sulfato ferroso"):
+        ferritina = find_marker("FERRITINA")
         if ferritina and ferritina.get("status") == "alto":
             alerts.append({
                 "marker": ferritina.get("name", "Ferritina"),
@@ -98,8 +101,8 @@ def analyze_medication_biomarker_interactions(
             })
 
     # 5. levotiroxina e tsh
-    if has_med("levotiroxina") or has_med("puran") or has_med("euthyrox"):
-        tsh = find_marker("tsh")
+    if has_med("levotiroxina", "puran", "euthyrox"):
+        tsh = find_marker("TSH")
         if tsh and tsh.get("status") in ("alto", "baixo"):
             alerts.append({
                 "marker": tsh.get("name", "TSH"),

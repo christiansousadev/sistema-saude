@@ -1,14 +1,26 @@
 import api from '@/lib/api'
+import { toLocalIsoDate } from '@/lib/dates'
 import type { DailyHabitResponse, WaterHistoryResponse } from '@/types'
 
-// OBTEM DADOS DE HABITO E AGUA DO DIA
-export async function getTodayHabit(): Promise<DailyHabitResponse> {
-  const { data } = await api.get<DailyHabitResponse>('/habits/daily/today')
+// evento disparado quando a água muda fora do widget, ex: pelo command menu
+export const WATER_UPDATED_EVENT = 'ss:water-updated'
+
+// todas as chamadas enviam o dia local do navegador: o servidor roda em utc
+// e, sem isso, registros feitos à noite cairiam no dia seguinte
+
+// OBTEM DADOS DE HABITO E AGUA DO DIA LOCAL
+export async function getTodayHabit(date: string = toLocalIsoDate()): Promise<DailyHabitResponse> {
+  const { data } = await api.get<DailyHabitResponse>('/habits/daily/today', {
+    params: { target_date: date },
+  })
   return data
 }
 
-// INCREMENTA AGUA DO DIA
-export async function incrementWater(increment_ml = 250, date?: string): Promise<DailyHabitResponse> {
+// INCREMENTA AGUA DO DIA LOCAL
+export async function incrementWater(
+  increment_ml = 250,
+  date: string = toLocalIsoDate(),
+): Promise<DailyHabitResponse> {
   const { data } = await api.post<DailyHabitResponse>('/habits/water/increment', {
     increment_ml,
     date,
@@ -17,7 +29,11 @@ export async function incrementWater(increment_ml = 250, date?: string): Promise
 }
 
 // DEFINE VALOR EXATO DE AGUA
-export async function setWater(amount_ml: number, goal_ml?: number, date?: string): Promise<DailyHabitResponse> {
+export async function setWater(
+  amount_ml: number,
+  goal_ml?: number,
+  date: string = toLocalIsoDate(),
+): Promise<DailyHabitResponse> {
   const { data } = await api.post<DailyHabitResponse>('/habits/water/set', {
     amount_ml,
     goal_ml,
@@ -26,33 +42,37 @@ export async function setWater(amount_ml: number, goal_ml?: number, date?: strin
   return data
 }
 
-// ZERA AGUA DO DIA
-export async function resetWater(date?: string): Promise<DailyHabitResponse> {
+// ZERA AGUA DO DIA LOCAL
+export async function resetWater(date: string = toLocalIsoDate()): Promise<DailyHabitResponse> {
   const { data } = await api.post<DailyHabitResponse>('/habits/water/reset', null, {
-    params: date ? { target_date: date } : undefined,
+    params: { target_date: date },
   })
   return data
 }
 
-// OBTEM HISTORICO DE AGUA
-export async function getWaterHistory(days = 7): Promise<WaterHistoryResponse> {
+// OBTEM HISTORICO DE AGUA TERMINANDO NO DIA LOCAL
+export async function getWaterHistory(days = 7, endDate: string = toLocalIsoDate()): Promise<WaterHistoryResponse> {
   const { data } = await api.get<WaterHistoryResponse>('/habits/water/history', {
-    params: { days },
+    params: { days, end_date: endDate },
   })
   return data
 }
 
-// ATUALIZA HABITOS DIARIOS (SONO, ENERGIA, TREINO, NOTAS)
+// ATUALIZA HABITOS DIARIOS (SONO, ENERGIA, TREINO, NOTAS) NO DIA LOCAL
 export async function updateDailyHabits(payload: {
   date?: string
   water_ml?: number
   water_goal_ml?: number
   sleep_hours?: number
+  sleep_minutes?: number
   sleep_quality?: number
   energy_level?: number
   workout_done?: boolean
   notes?: string
 }): Promise<DailyHabitResponse> {
-  const { data } = await api.put<DailyHabitResponse>('/habits/daily', payload)
+  const { data } = await api.put<DailyHabitResponse>('/habits/daily', {
+    ...payload,
+    date: payload.date ?? toLocalIsoDate(),
+  })
   return data
 }

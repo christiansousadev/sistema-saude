@@ -1,5 +1,11 @@
 import api from '@/lib/api'
-import type { ClinicalListResponse, ClinicalResponse } from '@/types'
+import type {
+  BiomarkerTimelineResponse,
+  CatalogResponse,
+  ClinicalListResponse,
+  ClinicalResponse,
+  PanelsResponse,
+} from '@/types'
 
 export async function listClinical(skip = 0, limit = 20): Promise<ClinicalListResponse> {
   const { data } = await api.get<ClinicalListResponse>('/clinical/', {
@@ -34,8 +40,27 @@ export async function deleteClinical(id: number): Promise<void> {
   await api.delete(`/clinical/${id}`)
 }
 
-export async function getBiomarkerTimeline(): Promise<{ biomarkers: import('@/types').BiomarkerTimelineItem[] }> {
-  const { data } = await api.get<{ biomarkers: import('@/types').BiomarkerTimelineItem[] }>('/clinical/biomarkers/timeline')
+// OBTEM A TIMELINE DE BIOMARCADORES, OPCIONALMENTE FILTRADA POR ESPECIALIDADE
+export async function getBiomarkerTimeline(specialty?: string): Promise<BiomarkerTimelineResponse> {
+  const { data } = await api.get<BiomarkerTimelineResponse>('/clinical/biomarkers/timeline', {
+    params: specialty ? { specialty } : undefined,
+  })
   return data
 }
 
+
+// OBTEM O ULTIMO RESULTADO DE CADA ANALITO AGRUPADO POR ESPECIALIDADE
+export async function getPanels(specialty?: string): Promise<PanelsResponse> {
+  const { data } = await api.get<PanelsResponse>('/clinical/panels', {
+    params: specialty ? { specialty } : undefined,
+  })
+  return data
+}
+
+// OBTEM O CATALOGO DE ANALITOS COM FAIXAS RESOLVIDAS PARA O USUARIO
+export async function getBiomarkerCatalog(specialty?: string): Promise<CatalogResponse> {
+  const { data } = await api.get<CatalogResponse>('/clinical/biomarkers/catalog', {
+    params: specialty ? { specialty } : undefined,
+  })
+  return data
+}

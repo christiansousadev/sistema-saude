@@ -20,6 +20,8 @@ class DailyHabitUpdate(BaseModel):
     water_ml: int | None = Field(default=None, ge=0, le=10000)
     water_goal_ml: int | None = Field(default=None, ge=500, le=10000)
     sleep_hours: float | None = Field(default=None, ge=0, le=24)
+    # alternativa a sleep_hours; quando ambos chegam, vale sleep_minutes
+    sleep_minutes: int | None = Field(default=None, ge=0, le=1440)
     sleep_quality: int | None = Field(default=None, ge=1, le=5)
     energy_level: int | None = Field(default=None, ge=1, le=5)
     workout_done: bool | None = None
@@ -36,6 +38,7 @@ class DailyHabitResponse(BaseModel):
     water_goal_ml: int
     pct: int = 0
     sleep_hours: float | None = None
+    sleep_minutes: int | None = None
     sleep_quality: int | None = None
     energy_level: int | None = None
     workout_done: bool = False

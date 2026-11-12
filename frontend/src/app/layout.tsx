@@ -9,13 +9,20 @@ const geistMono = Geist_Mono({ variable: '--font-geist-mono', subsets: ['latin']
 
 export const metadata: Metadata = {
   title: 'Sistema Saúde',
-  description: 'Acompanhamento de evolução física e clínica com suporte de IA',
+  description: 'Acompanhamento de evolução física, exames clínicos, nutrição e treinos',
+  // manifesto único em public/manifest.json
   manifest: '/manifest.json',
+  icons: {
+    icon: [{ url: '/icon', type: 'image/png', sizes: '32x32' }],
+    apple: [{ url: '/apple-icon', type: 'image/png', sizes: '180x180' }],
+  },
   appleWebApp: {
     capable: true,
     statusBarStyle: 'black-translucent',
-    title: 'Sistema Saúde',
+    title: 'Saúde',
   },
+  // sem isso o safari tenta transformar números de exames em links de telefone
+  formatDetection: { telephone: false },
 }
 
 // viewportFit cover habilita as env(safe-area-inset-*) usadas no padding mobile

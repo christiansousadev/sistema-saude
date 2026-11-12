@@ -1,11 +1,16 @@
 'use client'
 
-import { useState, useRef, useEffect, useCallback } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import Image from 'next/image'
-import { ArrowLeftRight, Camera, Columns2, X } from 'lucide-react'
+import { ArrowLeftRight, Camera } from 'lucide-react'
+
 import type { PhysicalResponse } from '@/types'
-import { formatDateTime, getFileUrl, calcImc } from '@/lib/utils'
-import Button from '@/components/ui/Button'
+import { calcImc, formatDateTime, getFileUrl } from '@/lib/utils'
+import { formatNumber, type Polarity } from '@/lib/telemetry'
+import DeltaChip from '@/components/ui/DeltaChip'
+import Modal from '@/components/ui/Modal'
+import SegmentedControl from '@/components/ui/SegmentedControl'
+import { FIELD, LABEL } from '@/components/ui/formStyles'
 
 interface PhotoComparisonModalProps {
   isOpen: boolean
@@ -14,33 +19,71 @@ interface PhotoComparisonModalProps {
   userHeightCm: number | null
 }
 
-export default function PhotoComparisonModal({
-  isOpen,
-  onClose,
-  records,
-  userHeightCm,
-}: PhotoComparisonModalProps) {
-  // filtra apenas medições que contenham alguma foto válida
-  const photoRecords = records.filter(
-    (r) => Boolean(r.photo_path || r.photo_back_path || r.photo_side_path)
+type Angle = 'front' | 'back' | 'side'
+type ViewMode = 'slider' | 'side-by-side'
+
+const ANGLE_FIELD: Record<Angle, 'photo_path' | 'photo_back_path' | 'photo_side_path'> = {
+  front: 'photo_path',
+  back: 'photo_back_path',
+  side: 'photo_side_path',
+}
+
+const KEY_STEP = 2
+const KEY_STEP_LARGE = 10
+
+// FOTO DO ANGULO ESCOLHIDO, SEM TROCAR POR OUTRO ANGULO QUANDO FALTA
+function photoFor(record: PhysicalResponse, angle: Angle): string | null {
+  return record[ANGLE_FIELD[angle]] ?? null
+}
+
+// RENDERIZA UM CARTAO DE VARIACAO ENTRE AS DUAS MEDICOES
+function DeltaCard({
+  label,
+  before,
+  after,
+  unit,
+  decimals = 1,
+  polarity,
+}: {
+  label: string
+  before: number | null | undefined
+  after: number | null | undefined
+  unit: string
+  decimals?: number
+  polarity: Polarity
+}) {
+  return (
+    <div className="rounded-control border border-border-subtle bg-surface-2 p-3">
+      <dt className="eyebrow">{label}</dt>
+      <dd className="mt-1.5 flex flex-wrap items-baseline justify-between gap-1">
+        <span className="metric text-sm font-semibold text-text-1">
+          {after != null ? `${formatNumber(after, decimals)}${unit ? ` ${unit}` : ''}` : '—'}
+        </span>
+        {before != null && after != null && (
+          <DeltaChip delta={after - before} polarity={polarity} decimals={decimals} unit={unit} context="no período" />
+        )}
+      </dd>
+      <p className="metric mt-1 text-[10px] text-text-3">
+        antes: {before != null ? `${formatNumber(before, decimals)}${unit ? ` ${unit}` : ''}` : '—'}
+      </p>
+    </div>
+  )
+}
+
+// COMPARA DUAS FOTOS DE PROGRESSO POR SLIDER OU LADO A LADO, COM AS VARIACOES DAS MEDIDAS
+export default function PhotoComparisonModal({ isOpen, onClose, records, userHeightCm }: PhotoComparisonModalProps) {
+  const photoRecords = useMemo(
+    () => records.filter((r) => Boolean(r.photo_path || r.photo_back_path || r.photo_side_path)),
+    [records],
   )
 
-  // seleciona a mais antiga como antes e a mais recente como depois por padrão
-  const [beforeIndex, setBeforeIndex] = useState<number>(() =>
-    photoRecords.length > 1 ? photoRecords.length - 1 : 0
-  )
-  const [afterIndex, setAfterIndex] = useState<number>(0)
-  const [viewMode, setViewMode] = useState<'slider' | 'side-by-side'>('slider')
-  const [angle, setAngle] = useState<'front' | 'back' | 'side'>('front')
-  const [sliderPos, setSliderPos] = useState<number>(50)
-  const [isDragging, setIsDragging] = useState<boolean>(false)
+  // padrão: a mais antiga como antes e a mais recente como depois
+  const [beforeIndex, setBeforeIndex] = useState(() => Math.max(0, photoRecords.length - 1))
+  const [afterIndex, setAfterIndex] = useState(0)
+  const [viewMode, setViewMode] = useState<ViewMode>('slider')
+  const [angle, setAngle] = useState<Angle>('front')
+  const [sliderPos, setSliderPos] = useState(50)
   const containerRef = useRef<HTMLDivElement>(null)
-
-  const getRecordPhoto = (rec: PhysicalResponse): string | null => {
-    if (angle === 'back' && rec.photo_back_path) return rec.photo_back_path
-    if (angle === 'side' && rec.photo_side_path) return rec.photo_side_path
-    return rec.photo_path || rec.photo_back_path || rec.photo_side_path || null
-  }
 
   useEffect(() => {
     if (photoRecords.length > 1) {
@@ -49,384 +92,201 @@ export default function PhotoComparisonModal({
     }
   }, [photoRecords.length])
 
-  const handleMove = useCallback((clientX: number) => {
-    if (!containerRef.current) return
-    const rect = containerRef.current.getBoundingClientRect()
-    const x = Math.max(0, Math.min(clientX - rect.left, rect.width))
-    const pct = Math.max(0, Math.min(100, (x / rect.width) * 100))
-    setSliderPos(pct)
+  const moveTo = useCallback((clientX: number) => {
+    const rect = containerRef.current?.getBoundingClientRect()
+    if (!rect || rect.width === 0) return
+    setSliderPos(Math.max(0, Math.min(100, ((clientX - rect.left) / rect.width) * 100)))
   }, [])
 
-  useEffect(() => {
-    const onMouseMove = (e: MouseEvent) => {
-      if (isDragging) handleMove(e.clientX)
-    }
-    const onTouchMove = (e: TouchEvent) => {
-      if (isDragging && e.touches[0]) handleMove(e.touches[0].clientX)
-    }
-    const onMouseUp = () => setIsDragging(false)
-    const onTouchEnd = () => setIsDragging(false)
+  // pointer events cobrem mouse, toque e caneta; a captura mantém o arraste fora da área
+  function handlePointerDown(event: React.PointerEvent<HTMLDivElement>) {
+    event.currentTarget.setPointerCapture(event.pointerId)
+    moveTo(event.clientX)
+  }
 
-    if (isDragging) {
-      window.addEventListener('mousemove', onMouseMove)
-      window.addEventListener('mouseup', onMouseUp)
-      window.addEventListener('touchmove', onTouchMove)
-      window.addEventListener('touchend', onTouchEnd)
-    }
-    return () => {
-      window.removeEventListener('mousemove', onMouseMove)
-      window.removeEventListener('mouseup', onMouseUp)
-      window.removeEventListener('touchmove', onTouchMove)
-      window.removeEventListener('touchend', onTouchEnd)
-    }
-  }, [isDragging, handleMove])
+  function handlePointerMove(event: React.PointerEvent<HTMLDivElement>) {
+    if (event.currentTarget.hasPointerCapture(event.pointerId)) moveTo(event.clientX)
+  }
 
-  if (!isOpen) return null
+  function handleSliderKey(event: React.KeyboardEvent<HTMLDivElement>) {
+    const step = event.shiftKey ? KEY_STEP_LARGE : KEY_STEP
+    const next =
+      event.key === 'ArrowLeft' || event.key === 'ArrowDown'
+        ? sliderPos - step
+        : event.key === 'ArrowRight' || event.key === 'ArrowUp'
+          ? sliderPos + step
+          : event.key === 'Home'
+            ? 0
+            : event.key === 'End'
+              ? 100
+              : null
+    if (next == null) return
+    event.preventDefault()
+    setSliderPos(Math.max(0, Math.min(100, next)))
+  }
 
   const beforeRec = photoRecords[beforeIndex]
   const afterRec = photoRecords[afterIndex]
 
-  if (!beforeRec || !afterRec) {
+  if (!beforeRec || !afterRec || photoRecords.length < 2) {
     return (
-      <div
-        role="dialog"
-        aria-modal="true"
-        aria-label="Comparador de fotos"
-        className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/80 backdrop-blur-sm p-4"
-      >
-        <div className="w-full max-w-md rounded-2xl border border-white/10 bg-slate-900 p-6 shadow-xl text-center space-y-4">
-          <p className="text-slate-300">
-            Você precisa de pelo menos duas fotos registradas para comparar a evolução.
-          </p>
-          <Button onClick={onClose} variant="secondary">
-            Fechar
-          </Button>
-        </div>
-      </div>
+      <Modal open={isOpen} onClose={onClose} title="Comparador de evolução" icon={Camera} size="sm">
+        <p className="py-4 text-center text-sm text-text-2">
+          São necessárias ao menos duas medições com foto para comparar a evolução.
+        </p>
+      </Modal>
     )
   }
 
-  // cálculos de métricas e deltas
-  const beforeImc =
-    beforeRec.weight_kg && userHeightCm ? calcImc(beforeRec.weight_kg, userHeightCm) : null
-  const afterImc =
-    afterRec.weight_kg && userHeightCm ? calcImc(afterRec.weight_kg, userHeightCm) : null
-
-  const deltaWeight =
-    beforeRec.weight_kg && afterRec.weight_kg
-      ? (afterRec.weight_kg - beforeRec.weight_kg).toFixed(1)
-      : null
-  const deltaFat =
-    beforeRec.body_fat_pct && afterRec.body_fat_pct
-      ? (afterRec.body_fat_pct - beforeRec.body_fat_pct).toFixed(1)
-      : null
-  const deltaMuscle =
-    beforeRec.muscle_mass_kg && afterRec.muscle_mass_kg
-      ? (afterRec.muscle_mass_kg - beforeRec.muscle_mass_kg).toFixed(1)
-      : null
-  const deltaWaist =
-    beforeRec.waist_cm && afterRec.waist_cm
-      ? (afterRec.waist_cm - beforeRec.waist_cm).toFixed(1)
-      : null
-  const deltaImc =
-    beforeImc && afterImc ? (afterImc - beforeImc).toFixed(1) : null
-
+  const beforeImc = beforeRec.weight_kg && userHeightCm ? calcImc(beforeRec.weight_kg, userHeightCm) : null
+  const afterImc = afterRec.weight_kg && userHeightCm ? calcImc(afterRec.weight_kg, userHeightCm) : null
   const daysBetween = Math.abs(
-    Math.round(
-      (new Date(afterRec.recorded_at).getTime() - new Date(beforeRec.recorded_at).getTime()) /
-        (1000 * 60 * 60 * 24)
-    )
+    Math.round((new Date(afterRec.recorded_at).getTime() - new Date(beforeRec.recorded_at).getTime()) / 86_400_000),
   )
-
-  const beforePhoto = getRecordPhoto(beforeRec)
-  const afterPhoto = getRecordPhoto(afterRec)
+  const beforePhoto = photoFor(beforeRec, angle)
+  const afterPhoto = photoFor(afterRec, angle)
+  const label = 'rounded-full bg-black/60 px-2.5 py-1 text-[11px] font-medium text-white backdrop-blur-sm'
 
   return (
-    <div
-      role="dialog"
-      aria-modal="true"
-      aria-label="Comparador visual de evolução"
-      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/85 backdrop-blur-md p-4 overflow-y-auto"
+    <Modal
+      open={isOpen}
+      onClose={onClose}
+      title="Comparador de evolução"
+      description="Compare as fotos de progresso e a variação das medidas entre duas datas."
+      icon={Camera}
+      size="xl"
     >
-      <div className="relative w-full max-w-4xl rounded-3xl border border-white/10 bg-slate-950 p-6 shadow-2xl space-y-6 my-auto max-h-[95vh] flex flex-col">
-        {/* cabeçalho */}
-        <div className="flex items-center justify-between border-b border-white/[0.06] pb-4">
+      <div className="space-y-5">
+        <div className="grid gap-3 rounded-control border border-border-subtle bg-surface-2 p-3 sm:grid-cols-2 lg:grid-cols-[1fr_1fr_auto]">
           <div>
-            <h2 className="flex items-center gap-2 text-xl font-bold text-white">
-              <Camera className="h-5 w-5 text-sky-400" strokeWidth={2} />
-              Comparador visual de evolução
-            </h2>
-            <p className="mt-0.5 text-xs text-slate-400">
-              Compare visualmente as fotos de progresso e veja a variação das suas medidas.
-            </p>
-          </div>
-          <button
-            onClick={onClose}
-            aria-label="Fechar comparador"
-            className="rounded-xl p-2 text-slate-400 transition hover:bg-white/10 hover:text-white"
-          >
-            <X className="h-5 w-5" strokeWidth={2} />
-          </button>
-        </div>
-
-        {/* controles de seleção, ângulo e modo */}
-        <div className="space-y-3 rounded-2xl border border-white/[0.06] bg-white/[0.02] p-3">
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 items-center">
-            <div>
-              <label className="mb-1 block text-[11px] font-semibold uppercase text-slate-500">
-                Foto 1 (antes)
-              </label>
-              <select
-                value={beforeIndex}
-                onChange={(e) => setBeforeIndex(Number(e.target.value))}
-                className="w-full rounded-xl border border-white/10 bg-white/[0.03] px-3 py-1.5 text-xs text-slate-200 outline-none transition focus:border-sky-500/50 focus:ring-2 focus:ring-sky-500/20"
-              >
-                {photoRecords.map((r, i) => (
-                  <option key={r.id} value={i} className="bg-slate-900">
-                    {formatDateTime(r.recorded_at)} {r.weight_kg ? `(${r.weight_kg}kg)` : ''}
-                  </option>
-                ))}
-              </select>
-            </div>
-
-            <div>
-              <label className="mb-1 block text-[11px] font-semibold uppercase text-slate-500">
-                Foto 2 (depois)
-              </label>
-              <select
-                value={afterIndex}
-                onChange={(e) => setAfterIndex(Number(e.target.value))}
-                className="w-full rounded-xl border border-white/10 bg-white/[0.03] px-3 py-1.5 text-xs text-slate-200 outline-none transition focus:border-sky-500/50 focus:ring-2 focus:ring-sky-500/20"
-              >
-                {photoRecords.map((r, i) => (
-                  <option key={r.id} value={i} className="bg-slate-900">
-                    {formatDateTime(r.recorded_at)} {r.weight_kg ? `(${r.weight_kg}kg)` : ''}
-                  </option>
-                ))}
-              </select>
-            </div>
-
-            <div className="flex justify-end gap-1.5 pt-4 sm:pt-0">
-              <button
-                onClick={() => setViewMode('slider')}
-                className={`flex items-center gap-1.5 rounded-xl px-3 py-2 text-xs font-medium transition ${
-                  viewMode === 'slider'
-                    ? 'bg-sky-500 text-white shadow-sm'
-                    : 'border border-white/10 bg-white/[0.03] text-slate-400 hover:text-slate-200'
-                }`}
-              >
-                <ArrowLeftRight className="h-3.5 w-3.5" strokeWidth={2} />
-                Slider
-              </button>
-              <button
-                onClick={() => setViewMode('side-by-side')}
-                className={`flex items-center gap-1.5 rounded-xl px-3 py-2 text-xs font-medium transition ${
-                  viewMode === 'side-by-side'
-                    ? 'bg-sky-500 text-white shadow-sm'
-                    : 'border border-white/10 bg-white/[0.03] text-slate-400 hover:text-slate-200'
-                }`}
-              >
-                <Columns2 className="h-3.5 w-3.5" strokeWidth={2} />
-                Lado a lado
-              </button>
-            </div>
-          </div>
-
-          {/* seletor de ângulo de foto */}
-          <div className="flex items-center gap-2 pt-2 border-t border-white/[0.04]">
-            <span className="text-[11px] font-semibold uppercase text-slate-500">Ângulo:</span>
-            <div className="flex gap-1">
-              {(
-                [
-                  { id: 'front', label: 'Frontal' },
-                  { id: 'back', label: 'Costas' },
-                  { id: 'side', label: 'Perfil' },
-                ] as const
-              ).map((ang) => (
-                <button
-                  key={ang.id}
-                  type="button"
-                  onClick={() => setAngle(ang.id)}
-                  className={`rounded-lg px-2.5 py-1 text-xs font-medium transition ${
-                    angle === ang.id
-                      ? 'bg-sky-500/20 text-sky-300 border border-sky-500/30'
-                      : 'text-slate-400 hover:bg-white/5 hover:text-slate-200'
-                  }`}
-                >
-                  {ang.label}
-                </button>
-              ))}
-            </div>
-          </div>
-        </div>
-
-        {/* visualização de fotos */}
-        <div className="flex-1 min-h-[300px] max-h-[440px] flex items-center justify-center">
-          {!beforePhoto || !afterPhoto ? (
-            <div className="p-8 text-center text-slate-400 text-sm">
-              Fotos para este ângulo não estão disponíveis para ambas as datas.
-            </div>
-          ) : viewMode === 'slider' ? (
-            <div
-              ref={containerRef}
-              onMouseDown={() => setIsDragging(true)}
-              onTouchStart={() => setIsDragging(true)}
-              className="relative w-full h-[360px] sm:h-[400px] max-w-lg mx-auto overflow-hidden rounded-2xl border border-white/10 select-none cursor-ew-resize bg-black"
+            <label htmlFor="compare-before" className={LABEL}>
+              Antes
+            </label>
+            <select
+              id="compare-before"
+              value={beforeIndex}
+              onChange={(e) => setBeforeIndex(Number(e.target.value))}
+              className={FIELD}
             >
-              {/* imagem depois (fundo) */}
-              <Image
-                src={getFileUrl(afterPhoto)}
-                alt="Depois"
-                fill
-                className="object-contain"
-                sizes="500px"
-              />
-              <div className="absolute top-3 right-3 bg-black/60 text-white text-[11px] font-semibold px-2.5 py-1 rounded-full backdrop-blur-sm z-10">
-                Depois: {formatDateTime(afterRec.recorded_at)}
-              </div>
-
-              {/* imagem antes (clipada pelo slider) */}
-              <div
-                className="absolute inset-0 overflow-hidden"
-                style={{ width: `${sliderPos}%` }}
-              >
-                <div className="relative w-[512px] h-[400px] sm:w-[512px]">
-                  <Image
-                    src={getFileUrl(beforePhoto)}
-                    alt="Antes"
-                    fill
-                    className="object-contain"
-                    sizes="500px"
-                  />
-                </div>
-                <div className="absolute top-3 left-3 bg-black/60 text-white text-[11px] font-semibold px-2.5 py-1 rounded-full backdrop-blur-sm z-10">
-                  Antes: {formatDateTime(beforeRec.recorded_at)}
-                </div>
-              </div>
-
-              {/* linha e manopla do slider */}
-              <div
-                className="absolute top-0 bottom-0 w-0.5 bg-white shadow-[0_0_10px_rgba(0,0,0,0.5)] cursor-ew-resize z-20 flex items-center justify-center"
-                style={{ left: `${sliderPos}%` }}
-              >
-                <div className="flex h-8 w-8 items-center justify-center rounded-full bg-white text-slate-800 shadow-lg ring-2 ring-sky-400">
-                  <ArrowLeftRight className="h-3.5 w-3.5" strokeWidth={2.5} />
-                </div>
-              </div>
-            </div>
-          ) : (
-            <div className="grid grid-cols-2 gap-4 w-full h-[360px] sm:h-[400px]">
-              <div className="relative h-full rounded-2xl overflow-hidden border border-white/10 bg-black">
-                <Image
-                  src={getFileUrl(beforePhoto)}
-                  alt="Antes"
-                  fill
-                  className="object-contain"
-                  sizes="400px"
-                />
-                <div className="absolute top-3 left-3 bg-black/60 text-white text-[11px] font-semibold px-2.5 py-1 rounded-full backdrop-blur-sm">
-                  Antes: {formatDateTime(beforeRec.recorded_at)}
-                </div>
-              </div>
-              <div className="relative h-full rounded-2xl overflow-hidden border border-white/10 bg-black">
-                <Image
-                  src={getFileUrl(afterPhoto)}
-                  alt="Depois"
-                  fill
-                  className="object-contain"
-                  sizes="400px"
-                />
-                <div className="absolute top-3 right-3 bg-black/60 text-white text-[11px] font-semibold px-2.5 py-1 rounded-full backdrop-blur-sm">
-                  Depois: {formatDateTime(afterRec.recorded_at)}
-                </div>
-              </div>
-            </div>
-          )}
-        </div>
-
-        {/* quadro de deltas e variações */}
-        <div className="rounded-2xl border border-white/[0.06] bg-white/[0.02] p-4">
-          <div className="flex items-center justify-between mb-3">
-            <span className="text-xs font-semibold uppercase tracking-wider text-slate-500">
-              Variação entre medições ({daysBetween} dias decorridos)
-            </span>
+              {photoRecords.map((r, i) => (
+                <option key={r.id} value={i} className="bg-surface-2">
+                  {formatDateTime(r.recorded_at)}
+                  {r.weight_kg ? ` · ${r.weight_kg} kg` : ''}
+                </option>
+              ))}
+            </select>
           </div>
-          <div className="grid grid-cols-2 sm:grid-cols-4 md:grid-cols-5 gap-3">
-            <DeltaCard
-              label="Peso"
-              beforeVal={beforeRec.weight_kg ? `${beforeRec.weight_kg} kg` : '—'}
-              delta={deltaWeight ? `${Number(deltaWeight) > 0 ? '+' : ''}${deltaWeight} kg` : '—'}
-              afterVal={afterRec.weight_kg ? `${afterRec.weight_kg} kg` : '—'}
-              isPositive={deltaWeight ? Number(deltaWeight) <= 0 : null}
+          <div>
+            <label htmlFor="compare-after" className={LABEL}>
+              Depois
+            </label>
+            <select
+              id="compare-after"
+              value={afterIndex}
+              onChange={(e) => setAfterIndex(Number(e.target.value))}
+              className={FIELD}
+            >
+              {photoRecords.map((r, i) => (
+                <option key={r.id} value={i} className="bg-surface-2">
+                  {formatDateTime(r.recorded_at)}
+                  {r.weight_kg ? ` · ${r.weight_kg} kg` : ''}
+                </option>
+              ))}
+            </select>
+          </div>
+          <div className="flex flex-wrap items-end gap-2 sm:col-span-2 lg:col-span-1">
+            <SegmentedControl<Angle>
+              label="Ângulo da foto"
+              size="md"
+              value={angle}
+              onChange={setAngle}
+              options={[
+                { value: 'front', label: 'Frente' },
+                { value: 'back', label: 'Costas' },
+                { value: 'side', label: 'Perfil' },
+              ]}
             />
-            <DeltaCard
-              label="% Gordura"
-              beforeVal={beforeRec.body_fat_pct ? `${beforeRec.body_fat_pct}%` : '—'}
-              afterVal={afterRec.body_fat_pct ? `${afterRec.body_fat_pct}%` : '—'}
-              delta={deltaFat ? `${Number(deltaFat) > 0 ? '+' : ''}${deltaFat}%` : '—'}
-              isPositive={deltaFat ? Number(deltaFat) <= 0 : null}
-            />
-            <DeltaCard
-              label="Massa muscular"
-              beforeVal={beforeRec.muscle_mass_kg ? `${beforeRec.muscle_mass_kg} kg` : '—'}
-              afterVal={afterRec.muscle_mass_kg ? `${afterRec.muscle_mass_kg} kg` : '—'}
-              delta={deltaMuscle ? `${Number(deltaMuscle) > 0 ? '+' : ''}${deltaMuscle} kg` : '—'}
-              isPositive={deltaMuscle ? Number(deltaMuscle) >= 0 : null}
-            />
-            {deltaWaist && (
-              <DeltaCard
-                label="Cintura"
-                beforeVal={beforeRec.waist_cm ? `${beforeRec.waist_cm} cm` : '—'}
-                afterVal={afterRec.waist_cm ? `${afterRec.waist_cm} cm` : '—'}
-                delta={`${Number(deltaWaist) > 0 ? '+' : ''}${deltaWaist} cm`}
-                isPositive={Number(deltaWaist) <= 0}
-              />
-            )}
-            <DeltaCard
-              label="IMC"
-              beforeVal={beforeImc ? beforeImc.toFixed(1) : '—'}
-              afterVal={afterImc ? afterImc.toFixed(1) : '—'}
-              delta={deltaImc ? `${Number(deltaImc) > 0 ? '+' : ''}${deltaImc}` : '—'}
-              isPositive={deltaImc ? Number(deltaImc) <= 0 : null}
+            <SegmentedControl<ViewMode>
+              label="Modo de visualização"
+              size="md"
+              value={viewMode}
+              onChange={setViewMode}
+              options={[
+                { value: 'slider', label: 'Slider' },
+                { value: 'side-by-side', label: 'Lado a lado' },
+              ]}
             />
           </div>
         </div>
-      </div>
-    </div>
-  )
-}
 
-function DeltaCard({
-  label,
-  beforeVal,
-  afterVal,
-  delta,
-  isPositive,
-}: {
-  label: string
-  beforeVal: string
-  afterVal: string
-  delta: string
-  isPositive: boolean | null
-}) {
-  return (
-    <div className="rounded-xl border border-white/[0.06] bg-white/[0.03] p-3">
-      <p className="text-[10px] uppercase font-semibold text-slate-500">{label}</p>
-      <div className="flex items-baseline justify-between mt-1.5">
-        <span className="text-sm font-bold text-white">{afterVal}</span>
-        <span
-          className={`text-xs font-semibold px-1.5 py-0.5 rounded-full ${
-            isPositive === true
-              ? 'bg-emerald-500/10 text-emerald-300'
-              : isPositive === false
-              ? 'bg-amber-500/10 text-amber-300'
-              : 'text-slate-500'
-          }`}
-        >
-          {delta}
-        </span>
+        {!beforePhoto || !afterPhoto ? (
+          <p className="rounded-control border border-dashed border-border-strong px-4 py-10 text-center text-sm text-text-2">
+            {!beforePhoto && !afterPhoto
+              ? 'Nenhuma das duas medições tem foto deste ângulo.'
+              : `A medição "${!beforePhoto ? 'antes' : 'depois'}" não tem foto deste ângulo.`}
+          </p>
+        ) : viewMode === 'slider' ? (
+          <div
+            ref={containerRef}
+            onPointerDown={handlePointerDown}
+            onPointerMove={handlePointerMove}
+            className="relative mx-auto aspect-[3/4] w-full max-w-md cursor-ew-resize touch-none select-none overflow-hidden rounded-card border border-border-subtle bg-black"
+          >
+            <Image src={getFileUrl(afterPhoto)} alt="Foto depois" fill className="object-contain" sizes="448px" draggable={false} />
+            <span className={`absolute right-3 top-3 z-10 ${label}`}>Depois · {formatDateTime(afterRec.recorded_at)}</span>
+
+            {/* a foto antes ocupa a mesma área e é recortada: as duas ficam alinhadas em qualquer largura */}
+            <div className="absolute inset-0" style={{ clipPath: `inset(0 ${100 - sliderPos}% 0 0)` }}>
+              <Image src={getFileUrl(beforePhoto)} alt="Foto antes" fill className="object-contain" sizes="448px" draggable={false} />
+              <span className={`absolute left-3 top-3 z-10 ${label}`}>Antes · {formatDateTime(beforeRec.recorded_at)}</span>
+            </div>
+
+            <div className="pointer-events-none absolute inset-y-0 z-20 w-0.5 -translate-x-1/2 bg-accent" style={{ left: `${sliderPos}%` }} />
+            <div
+              role="slider"
+              tabIndex={0}
+              aria-label="Divisor entre antes e depois"
+              aria-valuemin={0}
+              aria-valuemax={100}
+              aria-valuenow={Math.round(sliderPos)}
+              aria-valuetext={`${Math.round(sliderPos)}% da foto antes visível`}
+              onKeyDown={handleSliderKey}
+              className="absolute top-1/2 z-30 flex h-9 w-9 -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded-full bg-accent text-on-accent shadow-lg shadow-black/50 outline-none focus-visible:ring-4 focus-visible:ring-white/80"
+              style={{ left: `${sliderPos}%` }}
+            >
+              <ArrowLeftRight className="h-4 w-4" strokeWidth={2.5} aria-hidden="true" />
+            </div>
+          </div>
+        ) : (
+          <div className="grid grid-cols-2 gap-3">
+            {[
+              { photo: beforePhoto, rec: beforeRec, title: 'Antes', side: 'left-3' },
+              { photo: afterPhoto, rec: afterRec, title: 'Depois', side: 'right-3' },
+            ].map((item) => (
+              <div key={item.title} className="relative aspect-[3/4] overflow-hidden rounded-card border border-border-subtle bg-black">
+                <Image src={getFileUrl(item.photo)} alt={`Foto ${item.title.toLowerCase()}`} fill className="object-contain" sizes="(min-width: 768px) 420px, 50vw" />
+                <span className={`absolute top-3 ${item.side} ${label}`}>
+                  {item.title} · {formatDateTime(item.rec.recorded_at)}
+                </span>
+              </div>
+            ))}
+          </div>
+        )}
+
+        <section aria-labelledby="compare-deltas-title">
+          <h3 id="compare-deltas-title" className="eyebrow mb-2">
+            Variação em {daysBetween} {daysBetween === 1 ? 'dia' : 'dias'}
+          </h3>
+          <dl className="grid grid-cols-2 gap-2 sm:grid-cols-3 md:grid-cols-5">
+            {/* peso e imc sem direção boa fixa: dependem do objetivo de cada pessoa */}
+            <DeltaCard label="Peso" before={beforeRec.weight_kg} after={afterRec.weight_kg} unit="kg" polarity="in_range" />
+            <DeltaCard label="Gordura" before={beforeRec.body_fat_pct} after={afterRec.body_fat_pct} unit="%" polarity="lower_better" />
+            <DeltaCard label="Massa muscular" before={beforeRec.muscle_mass_kg} after={afterRec.muscle_mass_kg} unit="kg" polarity="higher_better" />
+            <DeltaCard label="Cintura" before={beforeRec.waist_cm} after={afterRec.waist_cm} unit="cm" polarity="lower_better" />
+            <DeltaCard label="IMC" before={beforeImc} after={afterImc} unit="" polarity="in_range" />
+          </dl>
+        </section>
       </div>
-      <p className="mt-1 text-[10px] text-slate-500">Antes: {beforeVal}</p>
-    </div>
+    </Modal>
   )
 }

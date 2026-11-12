@@ -16,6 +16,7 @@ import {
 } from 'lucide-react'
 
 import { extractErrorMessage } from '@/lib/api'
+import { toLocalDateTimeInput } from '@/lib/dates'
 import { formatDateTime } from '@/lib/utils'
 import * as clinicalService from '@/lib/services/clinicalService'
 import type { ClinicalResponse } from '@/types'
@@ -29,13 +30,11 @@ import Spinner from '@/components/ui/Spinner'
 import Textarea from '@/components/ui/Textarea'
 import { Skeleton } from '@/components/ui/Skeleton'
 
-const BiomarkerEvolutionChart = dynamic(
-  () => import('@/components/charts/BiomarkerEvolutionChart'),
-  {
-    ssr: false,
-    loading: () => <Skeleton className="h-64 w-full rounded-2xl" />,
-  }
-)
+// painéis e gráfico usam recharts, ficam fora do bundle inicial da página
+const SpecialtyPanels = dynamic(() => import('@/components/clinical/SpecialtyPanels'), {
+  ssr: false,
+  loading: () => <Skeleton className="h-64 w-full rounded-card" />,
+})
 
 type MarkerEntry = { name: string; value: string | number; unit: string; status: string | null }
 type StatusFilter = 'todos' | 'alertas' | 'normais'
@@ -45,14 +44,14 @@ type StatusFilter = 'todos' | 'alertas' | 'normais'
 function ValidationBadge({ validated }: { validated: boolean }) {
   if (validated) {
     return (
-      <span className="inline-flex items-center gap-1 rounded-full border border-emerald-500/20 bg-emerald-500/10 px-2 py-0.5 text-xs font-medium text-emerald-300">
+      <span className="inline-flex items-center gap-1 rounded-full border border-ok/25 bg-ok-soft px-2 py-0.5 text-xs font-medium text-ok">
         <CircleCheck className="h-3 w-3" strokeWidth={2} />
         Validado
       </span>
     )
   }
   return (
-    <span className="inline-flex items-center gap-1 rounded-full border border-amber-500/20 bg-amber-500/10 px-2 py-0.5 text-xs font-medium text-amber-300">
+    <span className="inline-flex items-center gap-1 rounded-full border border-warn/25 bg-warn-soft px-2 py-0.5 text-xs font-medium text-warn">
       <TriangleAlert className="h-3 w-3" strokeWidth={2} />
       Pendente
     </span>
@@ -117,12 +116,12 @@ function FallbackForm({
   }
 
   return (
-    <div className="rounded-2xl border border-amber-500/20 bg-amber-500/[0.05] p-5">
+    <div className="rounded-card border border-warn/25 bg-warn-soft p-5">
       <div className="mb-4 flex items-start gap-3">
-        <TriangleAlert className="mt-0.5 h-5 w-5 flex-shrink-0 text-amber-400" strokeWidth={1.75} />
+        <TriangleAlert className="mt-0.5 h-5 w-5 flex-shrink-0 text-warn" strokeWidth={1.75} />
         <div>
-          <p className="font-medium text-amber-300">Extração automática incompleta</p>
-          <p className="text-sm text-amber-300/70">
+          <p className="font-medium text-warn">Extração automática incompleta</p>
+          <p className="text-sm text-warn">
             Preencha os marcadores disponíveis no laudo manualmente.
           </p>
         </div>
@@ -144,7 +143,7 @@ function FallbackForm({
           ))}
         </div>
 
-        {error && <p className="text-sm text-rose-400">{error}</p>}
+        {error && <p className="text-sm text-alert">{error}</p>}
 
         <Button type="submit" loading={saving} variant="secondary">
           Salvar dados manuais
@@ -158,10 +157,10 @@ function FallbackForm({
 // memo evita re-render de toda a lista a cada tecla digitada no formulário ao lado
 
 function MarkerStatusIcon({ status }: { status: string | null }) {
-  if (status === 'normal') return <CircleCheck className="h-3 w-3 text-emerald-400" strokeWidth={2} />
-  if (status === 'alto') return <ArrowUp className="h-3 w-3 text-rose-400" strokeWidth={2} />
-  if (status === 'baixo') return <ArrowDown className="h-3 w-3 text-amber-400" strokeWidth={2} />
-  return <Minus className="h-3 w-3 text-slate-500" strokeWidth={2} />
+  if (status === 'normal') return <CircleCheck className="h-3 w-3 text-ok" strokeWidth={2} />
+  if (status === 'alto') return <ArrowUp className="h-3 w-3 text-alert" strokeWidth={2} />
+  if (status === 'baixo') return <ArrowDown className="h-3 w-3 text-warn" strokeWidth={2} />
+  return <Minus className="h-3 w-3 text-text-3" strokeWidth={2} />
 }
 
 const ClinicalCard = memo(function ClinicalCard({
@@ -202,21 +201,21 @@ const ClinicalCard = memo(function ClinicalCard({
   }
 
   function statusColor(s: string | null) {
-    if (s === 'normal') return 'text-emerald-300'
-    if (s === 'alto') return 'text-rose-300'
-    if (s === 'baixo') return 'text-amber-300'
-    return 'text-slate-400'
+    if (s === 'normal') return 'text-ok'
+    if (s === 'alto') return 'text-alert'
+    if (s === 'baixo') return 'text-warn'
+    return 'text-text-2'
   }
 
   return (
-    <div className="rounded-2xl border border-white/[0.06] bg-slate-900/60 p-5 shadow-sm space-y-3">
+    <div className="rounded-card border border-border-subtle bg-surface-1 p-5 shadow-sm space-y-3">
       {/* cabeçalho */}
       <div className="flex items-center justify-between">
         <div>
-          <p className="font-medium text-slate-100">{formatDateTime(record.recorded_at)}</p>
+          <p className="font-medium text-text-1">{formatDateTime(record.recorded_at)}</p>
           <div className="mt-1 flex flex-wrap items-center gap-2">
             {record.extraction_engine && (
-              <span className="rounded-full border border-white/10 bg-white/5 px-2 py-0.5 text-xs text-slate-400">
+              <span className="rounded-full border border-border-strong bg-white/5 px-2 py-0.5 text-xs text-text-2">
                 {record.extraction_engine}
               </span>
             )}
@@ -224,13 +223,13 @@ const ClinicalCard = memo(function ClinicalCard({
             {!record.is_validated && (
               <Link
                 href={`/clinical/manual-mapping?id=${record.id}`}
-                className="text-xs font-medium text-sky-400 transition hover:text-sky-300"
+                className="text-xs font-medium text-accent transition hover:text-accent"
               >
                 Mapear agora
               </Link>
             )}
             {record.file_path && (
-              <span className="flex items-center gap-1 text-xs text-slate-500">
+              <span className="flex items-center gap-1 text-xs text-text-3">
                 <Paperclip className="h-3 w-3" strokeWidth={2} />
                 {record.file_path.split('/').pop()}
               </span>
@@ -241,17 +240,17 @@ const ClinicalCard = memo(function ClinicalCard({
         <div className="flex flex-col items-end gap-1">
           {confirmDelete ? (
             <div className="flex items-center gap-2">
-              <span className="text-xs text-rose-400">Confirmar?</span>
+              <span className="text-xs text-alert">Confirmar?</span>
               <button
                 onClick={handleDelete}
                 disabled={deleting}
-                className="rounded px-2 py-1 text-xs font-medium bg-rose-500/10 text-rose-300 hover:bg-rose-500/20 transition"
+                className="rounded px-2 py-1 text-xs font-medium bg-alert-soft text-alert hover:bg-alert/20 transition"
               >
                 {deleting ? '...' : 'Sim'}
               </button>
               <button
                 onClick={() => setConfirmDelete(false)}
-                className="rounded px-2 py-1 text-xs font-medium bg-white/5 text-slate-300 hover:bg-white/10 transition"
+                className="rounded px-2 py-1 text-xs font-medium bg-white/5 text-text-2 hover:bg-white/10 transition"
               >
                 Não
               </button>
@@ -260,14 +259,14 @@ const ClinicalCard = memo(function ClinicalCard({
             <button
               onClick={handleDelete}
               disabled={deleting}
-              className="flex h-9 w-9 items-center justify-center rounded-lg text-slate-500 transition hover:bg-rose-500/10 hover:text-rose-400"
+              className="flex h-9 w-9 items-center justify-center rounded-lg text-text-3 transition hover:bg-alert-soft hover:text-alert"
               aria-label="Remover exame"
             >
               <Trash2 className="h-4 w-4" strokeWidth={1.75} />
             </button>
           )}
           {deleteError && (
-            <p className="text-xs text-rose-400 max-w-[140px] text-right">{deleteError}</p>
+            <p className="text-xs text-alert max-w-[140px] text-right">{deleteError}</p>
           )}
         </div>
       </div>
@@ -277,7 +276,7 @@ const ClinicalCard = memo(function ClinicalCard({
         <div className="grid grid-cols-2 gap-x-4 gap-y-1.5 sm:grid-cols-3">
           {markers.map((m) => (
             <div key={m.name} className="flex items-center justify-between gap-2 text-xs">
-              <span className="truncate text-slate-500">{m.name}</span>
+              <span className="truncate text-text-3">{m.name}</span>
               <span className={`flex items-center gap-1 font-medium tabular-nums ${statusColor(m.status)}`}>
                 <MarkerStatusIcon status={m.status} />
                 {m.value} {m.unit}
@@ -287,12 +286,12 @@ const ClinicalCard = memo(function ClinicalCard({
         </div>
       ) : (
         <div className="flex items-center justify-between">
-          <p className="text-sm text-slate-500">Nenhum dado extraído</p>
+          <p className="text-sm text-text-3">Nenhum dado extraído</p>
           {needsFallback && (
             <button
               type="button"
               onClick={() => setShowFallback((v) => !v)}
-              className="text-xs font-medium text-amber-300 hover:underline"
+              className="text-xs font-medium text-warn hover:underline"
             >
               {showFallback ? 'Fechar' : 'Inserir manualmente'}
             </button>
@@ -311,7 +310,7 @@ const ClinicalCard = memo(function ClinicalCard({
         />
       )}
 
-      {record.notes && <p className="text-xs text-slate-500 italic">{record.notes}</p>}
+      {record.notes && <p className="text-xs text-text-3 italic">{record.notes}</p>}
     </div>
   )
 })
@@ -328,7 +327,7 @@ function NewExamForm({
   const router = useRouter()
 
   // B-1: recordedAt inicializado com lazy initializer para evitar hydration mismatch
-  const [recordedAt, setRecordedAt] = useState(() => new Date().toISOString().slice(0, 16))
+  const [recordedAt, setRecordedAt] = useState(() => toLocalDateTimeInput())
   const [notes, setNotes] = useState('')
   const [file, setFile] = useState<File | null>(null)
   const [submitting, setSubmitting] = useState(false)
@@ -365,8 +364,8 @@ function NewExamForm({
 
   return (
     <>
-      <h2 className="flex items-center gap-2 font-semibold text-white">
-        <FlaskConical className="h-4 w-4 text-emerald-400" strokeWidth={2} />
+      <h2 className="flex items-center gap-2 font-semibold text-text-1">
+        <FlaskConical className="h-4 w-4 text-ok" strokeWidth={2} />
         Novo exame
       </h2>
 
@@ -395,7 +394,7 @@ function NewExamForm({
         />
 
         {formError && (
-          <div className="rounded-xl border border-rose-500/20 bg-rose-500/10 px-4 py-3 text-sm text-rose-300">
+          <div className="rounded-xl border border-alert/25 bg-alert-soft px-4 py-3 text-sm text-alert">
             {formError}
           </div>
         )}
@@ -438,6 +437,8 @@ export default function ClinicalPage() {
   const [showFallbackOnNew, setShowFallbackOnNew] = useState(false)
   const [searchQuery, setSearchQuery] = useState('')
   const [statusFilter, setStatusFilter] = useState<StatusFilter>('todos')
+  // incrementado a cada mudança nos exames para os painéis recarregarem
+  const [panelsVersion, setPanelsVersion] = useState(0)
 
   // M-4: paginação com hook usePagination
   const pagination = usePagination<ClinicalResponse>({
@@ -450,6 +451,7 @@ export default function ClinicalPage() {
     (updated: ClinicalResponse) => {
       pagination.updateItem((r) => r.id === updated.id, () => updated)
       setJustCreated((prev) => (prev?.id === updated.id ? updated : prev))
+      setPanelsVersion((v) => v + 1)
     },
     [pagination.updateItem],
   )
@@ -458,6 +460,7 @@ export default function ClinicalPage() {
     (id: number) => {
       pagination.removeItem((r) => r.id === id)
       setJustCreated((prev) => (prev?.id === id ? null : prev))
+      setPanelsVersion((v) => v + 1)
     },
     [pagination.removeItem],
   )
@@ -468,6 +471,7 @@ export default function ClinicalPage() {
       pagination.prependItem(created)
       setJustCreated(created)
       setShowFallbackOnNew(false)
+      setPanelsVersion((v) => v + 1)
     },
     [pagination.prependItem],
   )
@@ -482,33 +486,33 @@ export default function ClinicalPage() {
   return (
     <div className="space-y-6 pb-6">
       <div>
-        <h1 className="text-2xl font-bold tracking-tight text-white">Exames clínicos</h1>
-        <p className="mt-1 text-sm text-slate-400">
+        <h1 className="text-2xl font-bold tracking-tight text-text-1">Exames clínicos</h1>
+        <p className="mt-1 text-sm text-text-2">
           Envie seu PDF ou foto do laudo. A IA tentará extrair os marcadores automaticamente.
         </p>
       </div>
 
-      <BiomarkerEvolutionChart />
+      <SpecialtyPanels refreshKey={panelsVersion} />
 
       <div className="grid gap-8 lg:grid-cols-[380px_1fr]">
         {/* formulário de envio */}
-        <section className="space-y-4 rounded-2xl border border-white/[0.06] bg-slate-900/60 p-5 shadow-sm">
+        <section className="space-y-4 rounded-card border border-border-subtle bg-surface-1 p-5 shadow-sm">
           <NewExamForm onCreated={handleCreated} />
 
           {/* resultado após envio */}
           {justCreated && !showFallbackOnNew && (() => {
             const markers = justCreated.extracted_data?.markers as MarkerEntry[] | undefined
             return markers?.length ? (
-              <div className="rounded-2xl border border-emerald-500/20 bg-emerald-500/[0.06] p-4">
-                <p className="mb-2 flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wider text-emerald-300">
+              <div className="rounded-card border border-ok/25 bg-ok-soft p-4">
+                <p className="mb-2 flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wider text-ok">
                   <CircleCheck className="h-3.5 w-3.5" strokeWidth={2} />
                   {markers.length} marcador(es) extraído(s)
                 </p>
                 <div className="space-y-1">
                   {markers.map((m) => (
                     <div key={m.name} className="flex justify-between text-xs">
-                      <span className="text-slate-400">{m.name}</span>
-                      <span className="font-medium text-slate-200">
+                      <span className="text-text-2">{m.name}</span>
+                      <span className="font-medium text-text-1">
                         {m.value} {m.unit}
                       </span>
                     </div>
@@ -533,10 +537,10 @@ export default function ClinicalPage() {
         {/* histórico */}
         <section>
           <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
-            <h2 className="font-semibold text-white">
+            <h2 className="font-semibold text-text-1">
               Histórico
               {pagination.total > 0 && (
-                <span className="ml-2 text-sm font-normal text-slate-500">({pagination.total})</span>
+                <span className="ml-2 text-sm font-normal text-text-3">({pagination.total})</span>
               )}
             </h2>
           </div>
@@ -544,13 +548,13 @@ export default function ClinicalPage() {
           {/* filtros rápidos */}
           <div className="mb-4 flex flex-col gap-3 sm:flex-row sm:items-center">
             <div className="relative flex-1">
-              <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-500" strokeWidth={2} />
+              <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-text-3" strokeWidth={2} />
               <input
                 type="text"
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
                 placeholder="Buscar por biomarcador (ex: colesterol, glicemia...)"
-                className="min-h-11 w-full rounded-xl border border-white/10 bg-white/[0.03] py-2 pl-9 pr-3 text-sm text-slate-100 outline-none transition placeholder:text-slate-500 focus:border-sky-500/50 focus:ring-2 focus:ring-sky-500/20"
+                className="min-h-11 w-full rounded-xl border border-border-strong bg-surface-0/50 py-2 pl-9 pr-3 text-sm text-text-1 outline-none transition placeholder:text-text-3 focus:border-accent/30 focus:ring-2 focus:ring-accent/30"
               />
             </div>
             <div className="flex gap-1.5">
@@ -561,8 +565,8 @@ export default function ClinicalPage() {
                   onClick={() => setStatusFilter(f.value)}
                   className={`min-h-11 rounded-xl px-3 text-xs font-medium transition ${
                     statusFilter === f.value
-                      ? 'bg-sky-500 text-white shadow-sm'
-                      : 'border border-white/10 bg-white/[0.03] text-slate-400 hover:text-slate-200'
+                      ? 'bg-accent text-on-accent shadow-sm'
+                      : 'border border-border-strong bg-surface-0/50 text-text-2 hover:text-text-1'
                   }`}
                 >
                   {f.label}
@@ -573,24 +577,24 @@ export default function ClinicalPage() {
 
           {pagination.isLoading ? (
             <div className="flex justify-center py-12">
-              <Spinner size="md" className="text-sky-400" />
+              <Spinner size="md" className="text-accent" />
             </div>
           ) : pagination.error ? (
-            <p className="text-sm text-rose-400">{pagination.error}</p>
+            <p className="text-sm text-alert">{pagination.error}</p>
           ) : pagination.items.length === 0 ? (
-            <div className="flex flex-col items-center justify-center gap-2.5 rounded-2xl border border-dashed border-white/10 py-12">
-              <span className="flex h-9 w-9 items-center justify-center rounded-full bg-white/[0.04] text-slate-500">
+            <div className="flex flex-col items-center justify-center gap-2.5 rounded-card border border-dashed border-border-strong py-12">
+              <span className="flex h-9 w-9 items-center justify-center rounded-full bg-surface-0/50 text-text-3">
                 <FlaskConical className="h-4 w-4" strokeWidth={2} />
               </span>
-              <p className="text-slate-400">Nenhum exame cadastrado</p>
-              <p className="text-xs text-slate-500">Envie seu primeiro laudo ao lado</p>
+              <p className="text-text-2">Nenhum exame cadastrado</p>
+              <p className="text-xs text-text-3">Envie seu primeiro laudo ao lado</p>
             </div>
           ) : filteredItems.length === 0 ? (
-            <div className="flex flex-col items-center justify-center gap-2 rounded-2xl border border-dashed border-white/10 py-12">
-              <p className="text-slate-400">Nenhum exame corresponde ao filtro</p>
+            <div className="flex flex-col items-center justify-center gap-2 rounded-card border border-dashed border-border-strong py-12">
+              <p className="text-text-2">Nenhum exame corresponde ao filtro</p>
               <button
                 onClick={() => { setSearchQuery(''); setStatusFilter('todos') }}
-                className="text-xs font-medium text-sky-400 hover:text-sky-300"
+                className="text-xs font-medium text-accent hover:text-accent"
               >
                 Limpar filtros
               </button>

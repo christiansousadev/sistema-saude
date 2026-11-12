@@ -25,7 +25,7 @@ function FileViewer({ filePath }: { filePath: string | null }) {
 
   if (!url) {
     return (
-      <div className="flex h-full flex-col items-center justify-center gap-3 rounded-2xl border-2 border-dashed border-white/10 text-slate-500">
+      <div className="flex h-full flex-col items-center justify-center gap-3 rounded-card border-2 border-dashed border-border-strong text-text-3">
         <FileWarning className="h-10 w-10" strokeWidth={1.5} />
         <p className="text-sm">Nenhum arquivo anexado a este exame</p>
       </div>
@@ -37,14 +37,14 @@ function FileViewer({ filePath }: { filePath: string | null }) {
       <iframe
         src={url}
         title="Laudo PDF"
-        className="h-full w-full rounded-2xl border border-white/10 bg-white"
+        className="h-full w-full rounded-card border border-border-strong bg-white"
       />
     )
   }
 
   // imagem
   return (
-    <div className="flex h-full items-center justify-center overflow-auto rounded-2xl border border-white/10 bg-white/[0.02] p-4">
+    <div className="flex h-full items-center justify-center overflow-auto rounded-card border border-border-strong bg-surface-0/50 p-4">
       {/* eslint-disable-next-line @next/next/no-img-element */}
       <img
         src={url}
@@ -153,8 +153,8 @@ function MappingForm({
     <form onSubmit={handleSubmit(onSubmit)} className="flex h-full flex-col">
       {/* cabeçalho fixo do formulário */}
       <div className="mb-4 flex-shrink-0">
-        <h2 className="text-lg font-semibold text-white">Mapeamento manual</h2>
-        <p className="mt-0.5 text-sm text-slate-400">
+        <h2 className="text-lg font-semibold text-text-1">Mapeamento manual</h2>
+        <p className="mt-0.5 text-sm text-text-2">
           Preencha os valores diretamente do laudo à esquerda.
         </p>
       </div>
@@ -165,7 +165,7 @@ function MappingForm({
           const markersInCategory = BIOMARKERS.filter((m) => m.category === category)
           return (
             <fieldset key={category}>
-              <legend className="mb-2 text-xs font-semibold uppercase tracking-widest text-slate-500">
+              <legend className="mb-2 text-xs font-semibold uppercase tracking-widest text-text-3">
                 {category}
               </legend>
               <div className="grid grid-cols-2 gap-x-4 gap-y-3">
@@ -196,9 +196,9 @@ function MappingForm({
       </div>
 
       {/* rodapé fixo com erro + botão */}
-      <div className="flex-shrink-0 space-y-3 border-t border-white/[0.06] pt-4">
+      <div className="flex-shrink-0 space-y-3 border-t border-border-subtle pt-4">
         {(serverError || errors.root?.serverError?.message) && (
-          <div className="rounded-xl border border-rose-500/20 bg-rose-500/10 px-4 py-3 text-sm text-rose-300">
+          <div className="rounded-xl border border-alert/25 bg-alert-soft px-4 py-3 text-sm text-alert">
             {serverError || (errors.root?.serverError?.message as string)}
           </div>
         )}
@@ -238,7 +238,7 @@ function ManualMappingContent() {
   if (loading) {
     return (
       <div className="flex min-h-[60vh] items-center justify-center">
-        <Spinner size="lg" className="text-sky-400" />
+        <Spinner size="lg" className="text-accent" />
       </div>
     )
   }
@@ -246,7 +246,7 @@ function ManualMappingContent() {
   if (fetchError || !record) {
     return (
       <div className="flex min-h-[60vh] flex-col items-center justify-center gap-4">
-        <p className="text-sm text-rose-400">{fetchError ?? 'Exame não encontrado.'}</p>
+        <p className="text-sm text-alert">{fetchError ?? 'Exame não encontrado.'}</p>
         <Button variant="secondary" onClick={() => router.push('/clinical')}>
           Voltar aos exames
         </Button>
@@ -262,19 +262,19 @@ function ManualMappingContent() {
           <button
             type="button"
             onClick={() => router.push('/clinical')}
-            className="mb-1 flex items-center gap-1 text-sm text-slate-500 transition hover:text-slate-200"
+            className="mb-1 flex items-center gap-1 text-sm text-text-3 transition hover:text-text-1"
           >
             <ArrowLeft className="h-4 w-4" strokeWidth={2} />
             Exames clínicos
           </button>
-          <h1 className="text-xl font-bold text-white">Mapeamento manual</h1>
-          <p className="text-sm text-slate-400">
+          <h1 className="text-xl font-bold text-text-1">Mapeamento manual</h1>
+          <p className="text-sm text-text-2">
             {formatDateTime(record.recorded_at)} · exame #{record.id}
           </p>
         </div>
 
         {record.is_validated && (
-          <span className="flex items-center gap-1.5 rounded-full border border-emerald-500/20 bg-emerald-500/10 px-3 py-1 text-sm font-medium text-emerald-300">
+          <span className="flex items-center gap-1.5 rounded-full border border-ok/25 bg-ok-soft px-3 py-1 text-sm font-medium text-ok">
             <CircleCheck className="h-3.5 w-3.5" strokeWidth={2} />
             Validado
           </span>
@@ -285,7 +285,7 @@ function ManualMappingContent() {
       <div className="grid min-h-0 flex-1 grid-cols-1 gap-6 lg:grid-cols-2">
         {/* coluna esquerda: laudo */}
         <section className="min-h-0">
-          <p className="mb-2 text-xs font-semibold uppercase tracking-widest text-slate-500">
+          <p className="mb-2 text-xs font-semibold uppercase tracking-widest text-text-3">
             Laudo original
           </p>
           <div className="h-[calc(100%-24px)]">
@@ -294,7 +294,7 @@ function ManualMappingContent() {
         </section>
 
         {/* coluna direita: formulário */}
-        <section className="flex min-h-0 flex-col rounded-2xl border border-white/[0.06] bg-slate-900/60 p-6 shadow-sm">
+        <section className="flex min-h-0 flex-col rounded-card border border-border-subtle bg-surface-1 p-6 shadow-sm">
           <MappingForm
             record={record}
             onSuccess={() => router.push('/dashboard')}
@@ -312,7 +312,7 @@ export default function ManualMappingPage() {
     <Suspense
       fallback={
         <div className="flex min-h-[60vh] items-center justify-center">
-          <Spinner size="lg" className="text-sky-400" />
+          <Spinner size="lg" className="text-accent" />
         </div>
       }
     >

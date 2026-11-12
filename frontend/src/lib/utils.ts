@@ -39,13 +39,11 @@ export function imcCategory(imc: number): {
   bg: string
   border: string
 } {
-  if (imc < 18.5)
-    return { label: 'Abaixo do peso', color: 'text-sky-300', bg: 'bg-sky-500/10', border: 'border-sky-500/20' }
-  if (imc < 25)
-    return { label: 'Peso ideal', color: 'text-emerald-300', bg: 'bg-emerald-500/10', border: 'border-emerald-500/20' }
-  if (imc < 30)
-    return { label: 'Sobrepeso', color: 'text-amber-300', bg: 'bg-amber-500/10', border: 'border-amber-500/20' }
-  return { label: 'Obesidade', color: 'text-rose-300', bg: 'bg-rose-500/10', border: 'border-rose-500/20' }
+  // classes literais com os tokens de status: o tailwind só gera o que aparece escrito por extenso
+  if (imc < 18.5) return { label: 'Abaixo do peso', color: 'text-info', bg: 'bg-info/10', border: 'border-info/20' }
+  if (imc < 25) return { label: 'Peso ideal', color: 'text-ok', bg: 'bg-ok/10', border: 'border-ok/20' }
+  if (imc < 30) return { label: 'Sobrepeso', color: 'text-warn', bg: 'bg-warn/10', border: 'border-warn/20' }
+  return { label: 'Obesidade', color: 'text-alert', bg: 'bg-alert/10', border: 'border-alert/20' }
 }
 
 // posição (0-100%) do imc na escala visual 15-40

@@ -28,16 +28,16 @@ export default function Select({
 
   return (
     <div className="flex flex-col gap-1.5">
-      <label htmlFor={selectId} className="text-sm font-medium text-slate-300">
+      <label htmlFor={selectId} className="text-sm font-medium text-text-2">
         {label}
       </label>
       <select
         id={selectId}
         className={[
-          'min-h-11 w-full rounded-lg border bg-white/[0.03] px-3 py-2.5 text-sm text-slate-100 outline-none transition',
-          'focus:border-sky-500/50 focus:ring-2 focus:ring-sky-500/20',
+          'min-h-11 w-full rounded-lg border bg-surface-0/50 px-3 py-2.5 text-sm text-text-1 outline-none transition',
+          'focus:border-accent/30 focus:ring-2 focus:ring-accent/30',
           'disabled:cursor-not-allowed disabled:opacity-60',
-          error ? 'border-rose-500/50' : 'border-white/10',
+          error ? 'border-alert/25' : 'border-border-strong',
           className,
         ]
           .filter(Boolean)
@@ -45,18 +45,18 @@ export default function Select({
         {...props}
       >
         {placeholder && (
-          <option value="" disabled className="bg-slate-900">
+          <option value="" disabled className="bg-surface-1">
             {placeholder}
           </option>
         )}
         {options.map((opt) => (
-          <option key={opt.value} value={opt.value} disabled={opt.disabled} className="bg-slate-900">
+          <option key={opt.value} value={opt.value} disabled={opt.disabled} className="bg-surface-1">
             {opt.label}
           </option>
         ))}
       </select>
-      {error && <p className="text-xs text-rose-400">{error}</p>}
-      {helpText && !error && <p className="text-xs text-slate-500">{helpText}</p>}
+      {error && <p className="text-xs text-alert">{error}</p>}
+      {helpText && !error && <p className="text-xs text-text-3">{helpText}</p>}
     </div>
   )
 }

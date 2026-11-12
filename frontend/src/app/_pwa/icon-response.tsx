@@ -1,10 +1,18 @@
 import { ImageResponse } from 'next/og'
 
+// cores dos tokens accent e on-accent em hex: o renderizador de imagem não entende oklch
+const ACCENT = '#49d9b9'
+const ON_ACCENT = '#001112'
+
 // GERA O ICONE DO APP EM QUALQUER TAMANHO A PARTIR DE UM UNICO DESENHO BASE
 export function buildAppIcon(px: number) {
-  const strokeWidth = Math.max(1.5, px / 48)
+  // a espessura é medida nas unidades do viewbox (24), não em pixels: fica constante em
+  // qualquer tamanho, só um pouco mais grossa no favicon para continuar legível
+  const strokeWidth = px <= 48 ? 2.75 : 2.25
   return new ImageResponse(
     (
+      // fundo sólido de ponta a ponta e traço no miolo: o mesmo arquivo serve como
+      // ícone comum e como maskable, já que o recorte do android preserva os 80% centrais
       <div
         style={{
           width: '100%',
@@ -12,15 +20,15 @@ export function buildAppIcon(px: number) {
           display: 'flex',
           alignItems: 'center',
           justifyContent: 'center',
-          background: 'linear-gradient(135deg, #34d399 0%, #0ea5e9 100%)',
+          background: ACCENT,
         }}
       >
         <svg
-          width={px * 0.58}
-          height={px * 0.58}
+          width={px * 0.52}
+          height={px * 0.52}
           viewBox="0 0 24 24"
           fill="none"
-          stroke="#020617"
+          stroke={ON_ACCENT}
           strokeWidth={strokeWidth}
           strokeLinecap="round"
           strokeLinejoin="round"
@@ -29,6 +37,6 @@ export function buildAppIcon(px: number) {
         </svg>
       </div>
     ),
-    { width: px, height: px }
+    { width: px, height: px },
   )
 }

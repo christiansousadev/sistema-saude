@@ -11,6 +11,7 @@ export interface UserResponse {
   is_totp_enabled?: boolean
   height_cm: number | null
   birth_date: string | null
+  sex?: 'M' | 'F' | null
   created_at: string
 }
 
@@ -227,6 +228,7 @@ export interface DailyHabitResponse {
   water_goal_ml: number
   pct: number
   sleep_hours?: number | null
+  sleep_minutes?: number | null
   sleep_quality?: number | null
   energy_level?: number | null
   workout_done?: boolean
@@ -261,6 +263,12 @@ export interface BiomarkerTimelineItem {
   latest_value: number | null
   latest_status: 'normal' | 'alto' | 'baixo' | null
   data_points: BiomarkerDataPoint[]
+  // presentes quando o analito está mapeado no catálogo clínico
+  analyte_code?: string | null
+  specialty?: string | null
+  ref_min?: number | null
+  ref_max?: number | null
+  polarity?: 'higher_better' | 'lower_better' | 'in_range' | null
 }
 
 export interface BiomarkerTimelineResponse {
@@ -355,3 +363,313 @@ export interface User2FAStatusResponse {
 }
 
 
+// ─── catálogo clínico e painéis por especialidade ────────────────────────────
+
+export type BiomarkerPolarity = 'higher_better' | 'lower_better' | 'in_range'
+
+export interface SpecialtyItem {
+  key: string
+  label: string
+}
+
+export interface PanelAnalyte {
+  analyte_code: string | null
+  name: string
+  value: number
+  unit: string
+  reference_range: string | null
+  ref_min: number | null
+  ref_max: number | null
+  status: 'normal' | 'alto' | 'baixo' | null
+  polarity: BiomarkerPolarity
+  measured_at: string
+  exam_id: number
+  delta_value: number | null
+  delta_pct: number | null
+  points: number
+}
+
+export interface PanelSummary {
+  specialty: string
+  label: string
+  total: number
+  in_range: number
+  out_of_range: number
+  last_measured_at: string | null
+  analytes: PanelAnalyte[]
+}
+
+export interface PanelsResponse {
+  panels: PanelSummary[]
+}
+
+export interface CatalogItem {
+  code: string
+  display_name: string
+  specialty: string
+  specialty_label: string
+  unit: string
+  ref_min: number | null
+  ref_max: number | null
+  polarity: BiomarkerPolarity
+  aliases: string[]
+}
+
+export interface CatalogResponse {
+  specialties: SpecialtyItem[]
+  items: CatalogItem[]
+}
+
+// ─── nutrição e macronutrientes ──────────────────────────────────────────────
+
+export type NutritionObjective = 'cut' | 'maintain' | 'bulk'
+export type ActivityLevel = 'sedentary' | 'light' | 'moderate' | 'very_active' | 'extra_active'
+export type MealType = 'cafe_da_manha' | 'almoco' | 'jantar' | 'lanche'
+export type BiologicalSex = 'M' | 'F'
+
+export interface MacroTotals {
+  kcal: number
+  protein_g: number
+  carbs_g: number
+  fat_g: number
+}
+
+export interface MacroTarget {
+  objective: NutritionObjective
+  label: string
+  kcal_target: number
+  protein_g: number
+  carbs_g: number
+  fat_g: number
+}
+
+export interface MetabolicProfile {
+  weight_kg: number
+  height_cm: number
+  age: number
+  sex: BiologicalSex
+  activity_level: ActivityLevel
+  bmr: number
+  tdee: number
+  targets: MacroTarget[]
+}
+
+export interface NutritionGoal {
+  id: number
+  objective: NutritionObjective
+  activity_level: ActivityLevel
+  kcal_target: number
+  protein_g: number
+  carbs_g: number
+  fat_g: number
+  is_custom: boolean
+  updated_at: string
+}
+
+export interface NutritionGoalInput {
+  objective?: NutritionObjective
+  activity_level?: ActivityLevel
+  sex?: BiologicalSex
+  age?: number
+  weight_kg?: number
+  kcal_target?: number
+  protein_g?: number
+  carbs_g?: number
+  fat_g?: number
+}
+
+export interface Meal {
+  id: number
+  eaten_at: string
+  local_date: string
+  meal_type: MealType
+  description: string
+  kcal: number
+  protein_g: number
+  carbs_g: number
+  fat_g: number
+  favorite_id: number | null
+}
+
+export interface MealInput {
+  description: string
+  meal_type: MealType
+  kcal?: number
+  protein_g: number
+  carbs_g: number
+  fat_g: number
+  local_date?: string
+}
+
+export interface DailyMeals {
+  date: string
+  items: Meal[]
+  totals: MacroTotals
+  goal: NutritionGoal | null
+  remaining: MacroTotals | null
+}
+
+export interface MealFavorite {
+  id: number
+  name: string
+  meal_type: MealType
+  kcal: number
+  protein_g: number
+  carbs_g: number
+  fat_g: number
+  use_count: number
+}
+
+export interface NutritionDaySummary {
+  date: string
+  totals: MacroTotals
+  meals: number
+  kcal_on_target: boolean | null
+  protein_on_target: boolean | null
+}
+
+export interface NutritionSummary {
+  days: NutritionDaySummary[]
+  days_logged: number
+  average_kcal: number
+  average_protein_g: number
+  adherent_days: number
+  goal: NutritionGoal | null
+}
+
+// ─── treinos e atividade física ──────────────────────────────────────────────
+
+export type WorkoutType = 'forca' | 'cardio' | 'mobilidade' | 'esporte'
+export type MuscleGroup = 'peito' | 'costas' | 'pernas' | 'ombros' | 'bracos' | 'core' | 'cardio' | 'outros'
+
+export interface Exercise {
+  id: number
+  name: string
+  muscle_group: MuscleGroup
+  is_custom: boolean
+}
+
+export interface WorkoutSetInput {
+  exercise_id?: number
+  exercise_name?: string
+  muscle_group?: MuscleGroup
+  sets: number
+  reps?: number
+  load_kg?: number
+  distance_m?: number
+  duration_s?: number
+}
+
+export interface WorkoutSessionInput {
+  local_date: string
+  type: WorkoutType
+  duration_min?: number
+  rpe?: number
+  notes?: string
+  sets: WorkoutSetInput[]
+}
+
+export interface WorkoutSet {
+  id: number
+  exercise_id: number
+  exercise_name: string
+  muscle_group: string
+  set_index: number
+  reps: number | null
+  load_kg: number | null
+  distance_m: number | null
+  duration_s: number | null
+}
+
+export interface WorkoutSession {
+  id: number
+  performed_at: string
+  local_date: string
+  type: WorkoutType
+  duration_min: number | null
+  rpe: number | null
+  notes: string | null
+  total_sets: number
+  volume_kg: number
+  sets: WorkoutSet[]
+}
+
+export interface WorkoutSessionList {
+  total: number
+  items: WorkoutSession[]
+}
+
+export interface WeeklyTraining {
+  week_start: string
+  sessions: number
+  sets: number
+  volume_kg: number
+  duration_min: number
+  weight_kg: number | null
+  muscle_mass_kg: number | null
+  delta_weight_kg: number | null
+  delta_muscle_mass_kg: number | null
+}
+
+export interface TrainingSummary {
+  weeks: WeeklyTraining[]
+  total_sessions: number
+  total_volume_kg: number
+  average_sessions_per_week: number
+  by_muscle_group: Array<{ muscle_group: string; label: string; volume_kg: number; sets: number }>
+}
+
+export interface CorrelationMetric {
+  paired_points: number
+  coefficient: number | null
+  enough_data: boolean
+  total_delta: number | null
+  interpretation: string
+}
+
+export interface TrainingCorrelation {
+  weeks: WeeklyTraining[]
+  min_paired_weeks: number
+  muscle_mass_kg: CorrelationMetric
+  weight_kg: CorrelationMetric
+  disclaimer: string
+}
+
+// ─── vitality score ──────────────────────────────────────────────────────────
+
+export type ScorePillarKey = 'sleep' | 'exams' | 'training' | 'hydration' | 'nutrition'
+export type ScoreLevel = 'excelente' | 'estavel' | 'atencao'
+
+export interface ScoreComponent {
+  key: ScorePillarKey
+  label: string
+  weight: number
+  effective_weight: number
+  score: number | null
+  contribution: number
+  max_contribution: number
+  has_data: boolean
+  summary: string
+  tip: string
+  inputs: Record<string, number>
+}
+
+export interface VitalityScore {
+  date: string
+  score: number | null
+  level: ScoreLevel | null
+  label: string
+  coverage: number
+  total_pillars: number
+  confidence: 'alta' | 'media' | 'baixa'
+  algo_version: string
+  components: ScoreComponent[]
+  disclaimer: string
+}
+
+export interface ScoreHistory {
+  days: number
+  points: Array<{ date: string; score: number | null; coverage: number }>
+  average: number | null
+  algo_version: string
+}

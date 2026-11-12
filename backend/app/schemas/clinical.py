@@ -93,8 +93,70 @@ class BiomarkerTimelineItem(BaseModel):
     latest_value: float | None = None
     latest_status: Literal["normal", "alto", "baixo"] | None = None
     data_points: list[BiomarkerDataPoint] = Field(default_factory=list)
+    # preenchidos quando o analito está mapeado no catálogo clínico
+    analyte_code: str | None = None
+    specialty: str = "outros"
+    specialty_label: str = "Outros"
+    ref_min: float | None = None
+    ref_max: float | None = None
+    polarity: Literal["higher_better", "lower_better", "in_range"] = "in_range"
 
 
 class BiomarkerTimelineResponse(BaseModel):
     biomarkers: list[BiomarkerTimelineItem]
+
+
+class SpecialtyItem(BaseModel):
+    key: str
+    label: str
+
+
+class CatalogItem(BaseModel):
+    code: str
+    display_name: str
+    specialty: str
+    specialty_label: str
+    unit: str = ""
+    # faixa já resolvida para o sexo do usuário autenticado
+    ref_min: float | None = None
+    ref_max: float | None = None
+    polarity: Literal["higher_better", "lower_better", "in_range"] = "in_range"
+    aliases: list[str] = Field(default_factory=list)
+
+
+class CatalogResponse(BaseModel):
+    specialties: list[SpecialtyItem]
+    items: list[CatalogItem]
+
+
+class PanelAnalyte(BaseModel):
+    analyte_code: str | None = None
+    name: str
+    value: float
+    unit: str = ""
+    reference_range: str | None = None
+    ref_min: float | None = None
+    ref_max: float | None = None
+    status: Literal["normal", "alto", "baixo"] | None = None
+    polarity: Literal["higher_better", "lower_better", "in_range"] = "in_range"
+    measured_at: str
+    exam_id: int
+    # variação contra o resultado anterior do mesmo analito
+    delta_value: float | None = None
+    delta_pct: float | None = None
+    points: int = 1
+
+
+class PanelSummary(BaseModel):
+    specialty: str
+    label: str
+    total: int
+    in_range: int
+    out_of_range: int
+    last_measured_at: str | None = None
+    analytes: list[PanelAnalyte] = Field(default_factory=list)
+
+
+class PanelsResponse(BaseModel):
+    panels: list[PanelSummary]
 

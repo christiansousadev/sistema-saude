@@ -6,40 +6,65 @@ import { Camera, ImageOff, Scale, Trash2 } from 'lucide-react'
 
 import { useAuth } from '@/contexts/AuthContext'
 import { extractErrorMessage } from '@/lib/api'
+import { toLocalDateTimeInput } from '@/lib/dates'
 import { formatDateTime, getFileUrl } from '@/lib/utils'
+import { formatNumber } from '@/lib/telemetry'
 import * as physicalService from '@/lib/services/physicalService'
 import type { PhysicalResponse } from '@/types'
 import { usePagination } from '@/lib/hooks/usePagination'
 import AiAnalysisCard from '@/components/ui/AiAnalysisCard'
 import PhotoComparisonModal from '@/components/ui/PhotoComparisonModal'
 import Button from '@/components/ui/Button'
+import DeltaChip from '@/components/ui/DeltaChip'
 import FileUpload from '@/components/ui/FileUpload'
 import Input from '@/components/ui/Input'
 import Spinner from '@/components/ui/Spinner'
 import Textarea from '@/components/ui/Textarea'
 
-// ─── badge translúcida de métrica ─────────────────────────────────────────────
+// ─── métrica de uma medição com variação contra a anterior ────────────────────
 
-function MetricBadge({
+type Polarity = 'higher_better' | 'lower_better' | 'in_range'
+
+const RISK_TONE: Record<string, { label: string; classes: string }> = {
+  baixo: { label: 'Risco baixo', classes: 'border-ok/25 bg-ok-soft text-ok' },
+  moderado: { label: 'Risco moderado', classes: 'border-warn/25 bg-warn-soft text-warn' },
+  elevado: { label: 'Risco elevado', classes: 'border-alert/25 bg-alert-soft text-alert' },
+}
+
+// RENDERIZA UMA METRICA: ROTULO, VALOR E VARIACAO PELA POLARIDADE
+function RecordMetric({
   label,
   value,
-  accent,
+  previous,
+  unit,
+  decimals = 1,
+  polarity,
 }: {
   label: string
-  value: string
-  accent: 'sky' | 'emerald' | 'amber' | 'rose'
+  value: number
+  previous: number | null | undefined
+  unit: string
+  decimals?: number
+  polarity: Polarity
 }) {
-  const styles = {
-    sky: 'border-sky-500/20 bg-sky-500/10 text-sky-300',
-    emerald: 'border-emerald-500/20 bg-emerald-500/10 text-emerald-300',
-    amber: 'border-amber-500/20 bg-amber-500/10 text-amber-300',
-    rose: 'border-rose-500/20 bg-rose-500/10 text-rose-300',
-  }
   return (
-    <span className={`inline-flex items-center rounded-full border px-2.5 py-1 text-xs font-medium ${styles[accent]}`}>
-      <span className="text-slate-400">{label}:&nbsp;</span>
-      {value}
-    </span>
+    <div className="min-w-0">
+      <dt className="eyebrow">{label}</dt>
+      <dd className="mt-0.5 flex flex-wrap items-center gap-x-1.5 gap-y-1">
+        <span className="metric text-sm font-semibold text-text-1">
+          {formatNumber(value, decimals)}
+          {unit && <span className="ml-0.5 text-[11px] font-normal text-text-3">{unit}</span>}
+        </span>
+        {previous != null && (
+          <DeltaChip
+            delta={value - previous}
+            polarity={polarity}
+            decimals={decimals}
+            context="desde a medição anterior"
+          />
+        )}
+      </dd>
+    </div>
   )
 }
 
@@ -48,15 +73,19 @@ function MetricBadge({
 
 const RecordCard = memo(function RecordCard({
   record,
+  previous,
   onDelete,
 }: {
   record: PhysicalResponse
+  // medição imediatamente anterior, base das variações
+  previous: PhysicalResponse | null
   onDelete: (id: number) => void
 }) {
   const [deleting, setDeleting] = useState(false)
   const [deleteError, setDeleteError] = useState<string | null>(null)
   const [confirmDelete, setConfirmDelete] = useState(false)
   const ai = record.ai_analysis as Record<string, unknown> | null
+  const risk = record.cardiovascular_risk ? RISK_TONE[record.cardiovascular_risk] : null
 
   async function handleDelete() {
     if (!confirmDelete) {
@@ -75,9 +104,8 @@ const RecordCard = memo(function RecordCard({
       setConfirmDelete(false)
     }
   }
-
   return (
-    <div className="rounded-2xl border border-white/[0.06] bg-slate-900/60 p-4 shadow-sm">
+    <div className="rounded-card border border-border-subtle bg-surface-1 p-4 shadow-sm">
       <div className="flex items-start gap-3">
         {/* thumbnail principal e adicionais */}
         <div className="flex gap-1.5 flex-shrink-0">
@@ -92,12 +120,12 @@ const RecordCard = memo(function RecordCard({
               />
             </div>
           ) : (
-            <div className="flex h-16 w-16 items-center justify-center rounded-xl bg-white/[0.04]">
-              <ImageOff className="h-6 w-6 text-slate-600" strokeWidth={1.5} />
+            <div className="flex h-16 w-16 items-center justify-center rounded-xl bg-surface-0/50">
+              <ImageOff className="h-6 w-6 text-text-3" strokeWidth={1.5} />
             </div>
           )}
           {record.photo_back_path && (
-            <div className="relative h-16 w-12 overflow-hidden rounded-xl border border-white/10 hidden sm:block" title="Costas">
+            <div className="relative h-16 w-12 overflow-hidden rounded-xl border border-border-strong hidden sm:block" title="Costas">
               <Image
                 src={getFileUrl(record.photo_back_path)}
                 alt="foto costas"
@@ -108,7 +136,7 @@ const RecordCard = memo(function RecordCard({
             </div>
           )}
           {record.photo_side_path && (
-            <div className="relative h-16 w-12 overflow-hidden rounded-xl border border-white/10 hidden sm:block" title="Perfil">
+            <div className="relative h-16 w-12 overflow-hidden rounded-xl border border-border-strong hidden sm:block" title="Perfil">
               <Image
                 src={getFileUrl(record.photo_side_path)}
                 alt="foto perfil"
@@ -122,62 +150,67 @@ const RecordCard = memo(function RecordCard({
 
         {/* métricas */}
         <div className="min-w-0 flex-1">
-          <p className="text-xs text-slate-500">{formatDateTime(record.recorded_at)}</p>
-          <div className="mt-1.5 flex flex-wrap gap-1.5">
-            {record.weight_kg && (
-              <MetricBadge label="Peso" value={`${record.weight_kg.toFixed(1)} kg`} accent="sky" />
-            )}
-            {record.body_fat_pct && (
-              <MetricBadge label="Gordura" value={`${record.body_fat_pct.toFixed(1)}%`} accent="amber" />
-            )}
-            {record.muscle_mass_kg && (
-              <MetricBadge label="Músculo" value={`${record.muscle_mass_kg.toFixed(1)} kg`} accent="emerald" />
-            )}
-            {record.waist_cm && (
-              <MetricBadge label="Cintura" value={`${record.waist_cm.toFixed(1)} cm`} accent="sky" />
-            )}
-            {record.hip_cm && (
-              <MetricBadge label="Quadril" value={`${record.hip_cm.toFixed(1)} cm`} accent="sky" />
-            )}
-            {record.waist_to_hip_ratio && (
-              <MetricBadge
-                label="RCQ"
-                value={`${record.waist_to_hip_ratio.toFixed(2)}`}
-                accent={record.cardiovascular_risk === 'elevado' ? 'rose' : record.cardiovascular_risk === 'moderado' ? 'amber' : 'emerald'}
-              />
-            )}
-            {record.waist_to_height_ratio && (
-              <MetricBadge
-                label="RCEst"
-                value={`${record.waist_to_height_ratio.toFixed(2)}`}
-                accent={record.cardiovascular_risk === 'elevado' ? 'rose' : record.cardiovascular_risk === 'moderado' ? 'amber' : 'emerald'}
-              />
-            )}
-            {record.cardiovascular_risk && (
-              <MetricBadge
-                label="Risco"
-                value={record.cardiovascular_risk}
-                accent={record.cardiovascular_risk === 'elevado' ? 'rose' : record.cardiovascular_risk === 'moderado' ? 'amber' : 'emerald'}
-              />
+          <div className="flex flex-wrap items-center gap-2">
+            <p className="text-xs text-text-3">{formatDateTime(record.recorded_at)}</p>
+            {risk && (
+              <span className={`rounded-full border px-2 py-0.5 text-[10px] font-medium ${risk.classes}`}>
+                {risk.label}
+              </span>
             )}
           </div>
+          <dl className="mt-2 grid grid-cols-2 gap-x-4 gap-y-2.5 sm:grid-cols-3">
+            {record.weight_kg != null && (
+              <RecordMetric label="Peso" value={record.weight_kg} previous={previous?.weight_kg} unit="kg" polarity="in_range" />
+            )}
+            {record.body_fat_pct != null && (
+              <RecordMetric label="Gordura" value={record.body_fat_pct} previous={previous?.body_fat_pct} unit="%" polarity="lower_better" />
+            )}
+            {record.muscle_mass_kg != null && (
+              <RecordMetric label="Músculo" value={record.muscle_mass_kg} previous={previous?.muscle_mass_kg} unit="kg" polarity="higher_better" />
+            )}
+            {record.waist_cm != null && (
+              <RecordMetric label="Cintura" value={record.waist_cm} previous={previous?.waist_cm} unit="cm" polarity="lower_better" />
+            )}
+            {record.hip_cm != null && (
+              <RecordMetric label="Quadril" value={record.hip_cm} previous={previous?.hip_cm} unit="cm" polarity="in_range" />
+            )}
+            {record.waist_to_hip_ratio != null && (
+              <RecordMetric
+                label="Cintura/quadril"
+                value={record.waist_to_hip_ratio}
+                previous={previous?.waist_to_hip_ratio}
+                unit=""
+                decimals={2}
+                polarity="lower_better"
+              />
+            )}
+            {record.waist_to_height_ratio != null && (
+              <RecordMetric
+                label="Cintura/altura"
+                value={record.waist_to_height_ratio}
+                previous={previous?.waist_to_height_ratio}
+                unit=""
+                decimals={2}
+                polarity="lower_better"
+              />
+            )}
+          </dl>
         </div>
-
         {/* botão de exclusão minimalista com confirmação inline (B-3) */}
         <div className="flex flex-col items-end gap-1">
           {confirmDelete ? (
             <div className="flex items-center gap-2">
-              <span className="text-xs text-rose-400">Confirmar?</span>
+              <span className="text-xs text-alert">Confirmar?</span>
               <button
                 onClick={handleDelete}
                 disabled={deleting}
-                className="rounded px-2 py-1 text-xs font-medium bg-rose-500/10 text-rose-300 hover:bg-rose-500/20 transition"
+                className="rounded px-2 py-1 text-xs font-medium bg-alert-soft text-alert hover:bg-alert/20 transition"
               >
                 {deleting ? '...' : 'Sim'}
               </button>
               <button
                 onClick={() => setConfirmDelete(false)}
-                className="rounded px-2 py-1 text-xs font-medium bg-white/5 text-slate-300 hover:bg-white/10 transition"
+                className="rounded px-2 py-1 text-xs font-medium bg-white/5 text-text-2 hover:bg-white/10 transition"
               >
                 Não
               </button>
@@ -186,14 +219,14 @@ const RecordCard = memo(function RecordCard({
             <button
               onClick={handleDelete}
               disabled={deleting}
-              className="flex h-9 w-9 items-center justify-center rounded-lg text-slate-500 transition hover:bg-rose-500/10 hover:text-rose-400"
+              className="flex h-9 w-9 items-center justify-center rounded-lg text-text-3 transition hover:bg-alert-soft hover:text-alert"
               aria-label="Remover medição"
             >
               <Trash2 className="h-4 w-4" strokeWidth={1.75} />
             </button>
           )}
           {deleteError && (
-            <p className="text-xs text-rose-400 max-w-[120px] text-right">{deleteError}</p>
+            <p className="text-xs text-alert max-w-[120px] text-right">{deleteError}</p>
           )}
         </div>
       </div>
@@ -202,7 +235,7 @@ const RecordCard = memo(function RecordCard({
       {ai && <AiAnalysisCard data={ai} />}
 
       {record.notes && (
-        <p className="mt-2 text-xs text-slate-500 italic">{record.notes}</p>
+        <p className="mt-2 text-xs text-text-3 italic">{record.notes}</p>
       )}
     </div>
   )
@@ -217,7 +250,7 @@ function NewMeasurementForm({
 }: {
   onCreated: (record: PhysicalResponse) => void
 }) {
-  const [recordedAt, setRecordedAt] = useState(() => new Date().toISOString().slice(0, 16))
+  const [recordedAt, setRecordedAt] = useState(() => toLocalDateTimeInput())
   const [weightKg, setWeightKg] = useState('')
   const [bodyFatPct, setBodyFatPct] = useState('')
   const [muscleMassKg, setMuscleMassKg] = useState('')
@@ -284,9 +317,9 @@ function NewMeasurementForm({
   }
 
   return (
-    <section className="space-y-4 rounded-2xl border border-white/[0.06] bg-slate-900/60 p-5 shadow-sm">
-      <h2 className="flex items-center gap-2 font-semibold text-white">
-        <Scale className="h-4 w-4 text-sky-400" strokeWidth={2} />
+    <section className="space-y-4 rounded-card border border-border-subtle bg-surface-1 p-5 shadow-sm">
+      <h2 className="flex items-center gap-2 font-semibold text-text-1">
+        <Scale className="h-4 w-4 text-accent" strokeWidth={2} />
         Nova medição
       </h2>
 
@@ -304,12 +337,12 @@ function NewMeasurementForm({
           <button
             type="button"
             onClick={() => setShowExtraPhotos(!showExtraPhotos)}
-            className="text-xs font-medium text-sky-400 hover:text-sky-300 transition flex items-center gap-1"
+            className="text-xs font-medium text-accent hover:text-accent transition flex items-center gap-1"
           >
             {showExtraPhotos ? '− Ocultar fotos adicionais' : '+ Adicionar fotos (Costas e Perfil)'}
           </button>
           {showExtraPhotos && (
-            <div className="mt-3 grid grid-cols-1 sm:grid-cols-2 gap-3 p-3 rounded-xl border border-white/[0.06] bg-white/[0.02]">
+            <div className="mt-3 grid grid-cols-1 sm:grid-cols-2 gap-3 p-3 rounded-xl border border-border-subtle bg-surface-0/50">
               <FileUpload
                 label="Foto de Costas"
                 accept=".jpg,.jpeg,.png,.webp"
@@ -373,15 +406,15 @@ function NewMeasurementForm({
         </div>
 
         {/* secao expansivel de circunferencias */}
-        <div className="rounded-xl border border-white/[0.06] bg-white/[0.02] p-3.5">
+        <div className="rounded-xl border border-border-subtle bg-surface-0/50 p-3.5">
           <div className="flex items-center justify-between">
-            <span className="text-xs font-semibold uppercase tracking-wider text-slate-400">
+            <span className="text-xs font-semibold uppercase tracking-wider text-text-2">
               Circunferências Corporais
             </span>
             <button
               type="button"
               onClick={() => setShowCircumferences(!showCircumferences)}
-              className="text-xs font-medium text-sky-400 hover:text-sky-300"
+              className="text-xs font-medium text-accent hover:text-accent"
             >
               {showCircumferences ? 'Ocultar' : 'Expandir (Cintura, Quadril...)'}
             </button>
@@ -462,7 +495,7 @@ function NewMeasurementForm({
         />
 
         {formError && (
-          <div className="rounded-xl border border-rose-500/20 bg-rose-500/10 px-4 py-3 text-sm text-rose-300">
+          <div className="rounded-xl border border-alert/25 bg-alert-soft px-4 py-3 text-sm text-alert">
             {formError}
           </div>
         )}
@@ -474,8 +507,8 @@ function NewMeasurementForm({
 
       {/* resultado da ia após salvar (M-3): AiAnalysisCard ao invés de JSON bruto */}
       {lastResult?.ai_analysis && (
-        <div className="rounded-2xl border border-sky-500/20 bg-sky-500/[0.06] p-4">
-          <p className="mb-2 text-xs font-semibold uppercase tracking-wider text-sky-300">
+        <div className="rounded-card border border-accent/30 bg-accent-soft p-4">
+          <p className="mb-2 text-xs font-semibold uppercase tracking-wider text-accent">
             Resultado da análise de IA
           </p>
           <AiAnalysisCard
@@ -492,9 +525,9 @@ function NewMeasurementForm({
 
 function HeaderStat({ label, value }: { label: string; value: string }) {
   return (
-    <div className="rounded-xl border border-white/[0.06] bg-white/[0.03] px-4 py-2.5">
-      <p className="text-[10px] font-semibold uppercase tracking-wider text-slate-500">{label}</p>
-      <p className="mt-0.5 text-lg font-bold tracking-tight text-white">{value}</p>
+    <div className="rounded-xl border border-border-subtle bg-surface-0/50 px-4 py-2.5">
+      <p className="text-[10px] font-semibold uppercase tracking-wider text-text-3">{label}</p>
+      <p className="mt-0.5 text-lg font-bold tracking-tight text-text-1">{value}</p>
     </div>
   )
 }
@@ -530,12 +563,12 @@ export default function PhysicalPage() {
     <div className="space-y-6 pb-6">
       <div className="space-y-4">
         <div className="flex items-center gap-3">
-          <span className="flex h-10 w-10 items-center justify-center rounded-xl bg-sky-500/10 text-sky-400">
+          <span className="flex h-10 w-10 items-center justify-center rounded-xl bg-accent-soft text-accent">
             <Scale className="h-5 w-5" strokeWidth={2} />
           </span>
           <div>
-            <h1 className="text-2xl font-bold tracking-tight text-white">Evolução física</h1>
-            <p className="text-sm text-slate-400">
+            <h1 className="text-2xl font-bold tracking-tight text-text-1">Evolução física</h1>
+            <p className="text-sm text-text-2">
               Registre suas medidas semanais{user?.height_cm ? ` · altura ${user.height_cm} cm` : ''}
             </p>
           </div>
@@ -555,10 +588,10 @@ export default function PhysicalPage() {
         {/* histórico */}
         <section>
           <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
-            <h2 className="font-semibold text-white flex items-center gap-2">
+            <h2 className="font-semibold text-text-1 flex items-center gap-2">
               <span>Histórico</span>
               {pagination.total > 0 && (
-                <span className="text-sm font-normal text-slate-500">({pagination.total})</span>
+                <span className="text-sm font-normal text-text-3">({pagination.total})</span>
               )}
             </h2>
 
@@ -566,9 +599,9 @@ export default function PhysicalPage() {
             {photoCount >= 2 && (
               <button
                 onClick={() => setIsCompareOpen(true)}
-                className="flex min-h-11 items-center gap-1.5 rounded-xl border border-white/10 bg-white/5 px-3.5 py-1.5 text-xs font-semibold text-slate-200 transition hover:border-sky-500/30 hover:bg-white/10"
+                className="flex min-h-11 items-center gap-1.5 rounded-xl border border-border-strong bg-white/5 px-3.5 py-1.5 text-xs font-semibold text-text-1 transition hover:border-accent/30 hover:bg-white/10"
               >
-                <Camera className="h-3.5 w-3.5 text-sky-400" strokeWidth={2} />
+                <Camera className="h-3.5 w-3.5 text-accent" strokeWidth={2} />
                 Comparar fotos ({photoCount})
               </button>
             )}
@@ -576,23 +609,23 @@ export default function PhysicalPage() {
 
           {pagination.isLoading ? (
             <div className="flex justify-center py-12">
-              <Spinner size="md" className="text-sky-400" />
+              <Spinner size="md" className="text-accent" />
             </div>
           ) : pagination.error ? (
-            <p className="text-sm text-rose-400">{pagination.error}</p>
+            <p className="text-sm text-alert">{pagination.error}</p>
           ) : pagination.items.length === 0 ? (
-            <div className="flex flex-col items-center justify-center gap-2.5 rounded-2xl border border-dashed border-white/10 py-12">
-              <span className="flex h-9 w-9 items-center justify-center rounded-full bg-white/[0.04] text-slate-500">
+            <div className="flex flex-col items-center justify-center gap-2.5 rounded-card border border-dashed border-border-strong py-12">
+              <span className="flex h-9 w-9 items-center justify-center rounded-full bg-surface-0/50 text-text-3">
                 <Scale className="h-4 w-4" strokeWidth={2} />
               </span>
-              <p className="text-slate-400">Nenhuma medição ainda</p>
-              <p className="text-xs text-slate-500">Use o formulário ao lado para começar</p>
+              <p className="text-text-2">Nenhuma medição ainda</p>
+              <p className="text-xs text-text-3">Use o formulário ao lado para começar</p>
             </div>
           ) : (
             <>
               <ul className="space-y-3">
-                {pagination.items.map((r) => (
-                  <RecordCard key={r.id} record={r} onDelete={handleDelete} />
+                {pagination.items.map((r, index) => (
+                  <RecordCard key={r.id} record={r} previous={pagination.items[index + 1] ?? null} onDelete={handleDelete} />
                 ))}
               </ul>
               {/* M-4: botão "Ver mais" */}

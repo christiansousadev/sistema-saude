@@ -26,6 +26,7 @@ from app.schemas.auth import (
     User2FAStatusResponse,
     User2FAVerifyRequest,
     UserLogin,
+    UserProfileUpdate,
     UserRegister,
     UserResponse,
 )
@@ -350,6 +351,41 @@ def logout(
 @router.get("/me", response_model=UserResponse)
 def me(current_user: CurrentUser):
     return current_user
+
+
+# ATUALIZA NOME E DADOS BIOMETRICOS DO PERFIL DO USUARIO AUTENTICADO
+@router.patch("/profile", response_model=UserResponse)
+def update_profile(
+    payload: UserProfileUpdate,
+    current_user: CurrentUser,
+    db: Annotated[Session, Depends(get_db)],
+):
+    # só os campos presentes no corpo mudam; nome não pode ser apagado
+    changes = payload.model_dump(include=payload.model_fields_set)
+    if "name" in changes and changes["name"] is None:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="nome não pode ser vazio")
+
+    try:
+        changed_fields = []
+        for field, value in changes.items():
+            if getattr(current_user, field) != value:
+                setattr(current_user, field, value)
+                changed_fields.append(field)
+
+        if changed_fields:
+            db.commit()
+            db.refresh(current_user)
+
+        # registra quais campos mudaram, nunca os valores: são dados pessoais de saúde
+        logger.info({"event": "profile_updated", "user_id": current_user.id, "fields": changed_fields})
+        return current_user
+    except Exception as exc:
+        db.rollback()
+        logger.error({"event": "profile_update_error", "user_id": current_user.id, "error": str(exc)})
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="erro ao atualizar perfil",
+        )
 
 
 # INICIA CONFIGURACAO DE AUTENTICACAO EM DUAS ETAPAS (TOTP)

@@ -29,8 +29,8 @@ export async function sendLocalNotification(title: string, options?: Notificatio
   if (permission !== 'granted') return false
 
   const defaultOptions: NotificationOptions = {
-    icon: '/globe.svg',
-    badge: '/globe.svg',
+    icon: '/icon-192',
+    badge: '/icon-192',
     ...options,
   }
 

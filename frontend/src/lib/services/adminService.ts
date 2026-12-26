@@ -1,4 +1,5 @@
 import api from '../api'
+import type { ConfigPayload } from './configService'
 import type { ApiConfiguration, AdminUserResponse } from '@/types'
 
 export async function listUsers(): Promise<AdminUserResponse[]> {
@@ -6,21 +7,14 @@ export async function listUsers(): Promise<AdminUserResponse[]> {
   return data
 }
 
-export async function getUserConfig(userId: number): Promise<ApiConfiguration> {
+export async function getUserConfig(userId: number): Promise<ApiConfiguration | null> {
   const { data } = await api.get(`/admin/users/${userId}/config`)
   return data
 }
 
 export async function updateUserConfig(
   userId: number,
-  payload: {
-    engine_mode: 'local' | 'llm'
-    api_key?: string
-    model_name: string
-    base_url?: string
-    clinical_system_prompt?: string
-    physical_system_prompt?: string
-  }
+  payload: ConfigPayload,
 ): Promise<ApiConfiguration> {
   const { data } = await api.post(`/admin/users/${userId}/config`, payload)
   return data

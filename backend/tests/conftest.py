@@ -8,7 +8,15 @@ if str(backend_dir) not in sys.path:
     sys.path.insert(0, str(backend_dir))
 
 # Define variáveis de ambiente seguras para testes
-os.environ["APP_ENV"] = "development"
+os.environ["APP_ENV"] = "test"
+os.environ["JOB_WORKER"] = "false"
+os.environ["RATE_LIMIT_STORAGE_URI"] = "memory://"
+os.environ["STORAGE_BACKEND"] = "local"
+os.environ["ENCRYPTION_KEY"] = "test-storage-key-independent-for-tests"
+os.environ["PREVIOUS_ENCRYPTION_KEYS"] = "[]"
+os.environ["ALLOWED_ORIGINS"] = '["http://localhost:3000"]'
+os.environ["AI_ALLOWED_ORIGINS"] = "[]"
+os.environ["AI_LOCAL_ORIGINS"] = "[]"
 os.environ["SECRET_KEY"] = "test-secret-key-64-characters-for-testing-purposes-antigravity"
 os.environ["DATABASE_URL"] = "sqlite:///:memory:"
 
@@ -53,7 +61,20 @@ def db_session():
 
 
 @pytest.fixture(scope="function")
-def client(db_session):
+def client(db_session, monkeypatch):
+    from app.db import session
+    from app.core.limiter import limiter
+    from app.services import storage
+    from app.config import settings
+    import tempfile
+    from contextlib import ExitStack
+
+    limiter.reset()
+    monkeypatch.setattr(session, "SessionLocal", TestingSessionLocal)
+    stack = ExitStack()
+    tmp = stack.enter_context(tempfile.TemporaryDirectory())
+    monkeypatch.setattr(settings, "UPLOAD_DIR", tmp)
+    storage.set_storage(None)
     """Cliente de teste FastAPI com override do get_db."""
     def override_get_db():
         try:
@@ -62,9 +83,12 @@ def client(db_session):
             pass
 
     app.dependency_overrides[get_db] = override_get_db
-    with TestClient(app, base_url="http://test") as test_client:
-        yield test_client
-    app.dependency_overrides.clear()
+    try:
+        with stack, TestClient(app, base_url="http://test") as test_client:
+            yield test_client
+    finally:
+        storage.set_storage(None)
+        app.dependency_overrides.clear()
 
 
 @pytest.fixture

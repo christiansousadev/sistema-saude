@@ -75,7 +75,6 @@ def test_refresh_token_rotation_flow(client, test_user):
     refresh_token = login_res.cookies["ss_refresh_token"]
 
     # 2. Chama /refresh enviando o cookie
-    client.cookies.set("ss_refresh_token", refresh_token, path="/api/v1/auth/refresh")
     refresh_res = client.post("/api/v1/auth/refresh")
 
     assert refresh_res.status_code == 200

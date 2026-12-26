@@ -1,20 +1,34 @@
 import api from '@/lib/api'
 import type { User2FASetupResponse, User2FAStatusResponse } from '@/types'
 
-// INICIA O PROCESSO DE CONFIGURACAO 2FA GERANDO SEGREDO BASE32 E URI OTPAUTH
-export async function setup2FA(): Promise<User2FASetupResponse> {
-  const { data } = await api.post<User2FASetupResponse>('/auth/2fa/setup')
+export interface Proof {
+  password: string
+  totp_code?: string
+}
+
+export async function setup2FA(proof: Proof): Promise<User2FASetupResponse> {
+  const { data } = await api.post<User2FASetupResponse>('/auth/2fa/setup', proof)
   return data
 }
 
-// VALIDA O CODIGO DE 6 DIGITOS E ATIVA DEFINITIVAMENTE O 2FA NA CONTA
 export async function verify2FA(code: string): Promise<User2FAStatusResponse> {
   const { data } = await api.post<User2FAStatusResponse>('/auth/2fa/verify', { code })
   return data
 }
 
-// DESATIVA O 2FA DA CONTA MEDIANTE CONFIRMACAO COM CODIGO ATUAL
-export async function disable2FA(code: string): Promise<User2FAStatusResponse> {
-  const { data } = await api.post<User2FAStatusResponse>('/auth/2fa/disable', { code })
-  return data
+export async function cancel2FA() {
+  await api.post('/auth/2fa/cancel')
+}
+
+export async function disable2FA(proof: Proof) {
+  await api.post('/auth/2fa/disable', proof)
+}
+
+export async function replaceRecoveryCode(proof: Proof) {
+  const { data } = await api.post<{ recovery_code: string }>('/auth/recovery/code', proof)
+  return data.recovery_code
+}
+
+export async function recoverAccount(email: string, code: string, newPassword: string) {
+  await api.post('/auth/recovery/reset', { email, recovery_code: code.trim(), new_password: newPassword })
 }

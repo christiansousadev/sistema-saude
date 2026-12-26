@@ -35,15 +35,16 @@ def test_refresh_token_reuse_after_rotation_is_rejected(client, test_user):
     old_refresh = login_res.cookies["ss_refresh_token"]
 
     # primeira rotação — sucede e invalida o token antigo
-    client.cookies.set("ss_refresh_token", old_refresh, path="/api/v1/auth/refresh")
     first_res = client.post("/api/v1/auth/refresh")
     assert first_res.status_code == 200
     assert first_res.cookies.get("ss_refresh_token") != old_refresh
 
     # reapresenta o token antigo (já rotacionado) — ataque de reuso deve ser rejeitado
-    client.cookies.set("ss_refresh_token", old_refresh, path="/api/v1/auth/refresh")
-    reuse_res = client.post("/api/v1/auth/refresh")
+    successor = first_res.cookies["ss_refresh_token"]
+    reuse_res = client.post("/api/v1/auth/refresh", headers={"Cookie": f"ss_refresh_token={old_refresh}"})
     assert reuse_res.status_code == 401
+    rejected = client.post("/api/v1/auth/refresh", headers={"Cookie": f"ss_refresh_token={successor}"})
+    assert rejected.status_code == 401
 
 
 def test_physical_record_isolated_between_users(client, db_session, test_user):

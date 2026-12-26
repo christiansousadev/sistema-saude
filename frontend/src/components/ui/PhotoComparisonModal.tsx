@@ -232,12 +232,12 @@ export default function PhotoComparisonModal({ isOpen, onClose, records, userHei
             onPointerMove={handlePointerMove}
             className="relative mx-auto aspect-[3/4] w-full max-w-md cursor-ew-resize touch-none select-none overflow-hidden rounded-card border border-border-subtle bg-black"
           >
-            <Image src={getFileUrl(afterPhoto)} alt="Foto depois" fill className="object-contain" sizes="448px" draggable={false} />
+            <Image unoptimized src={getFileUrl(afterPhoto)} alt="Foto depois" fill className="object-contain" sizes="448px" draggable={false} />
             <span className={`absolute right-3 top-3 z-10 ${label}`}>Depois · {formatDateTime(afterRec.recorded_at)}</span>
 
             {/* a foto antes ocupa a mesma área e é recortada: as duas ficam alinhadas em qualquer largura */}
             <div className="absolute inset-0" style={{ clipPath: `inset(0 ${100 - sliderPos}% 0 0)` }}>
-              <Image src={getFileUrl(beforePhoto)} alt="Foto antes" fill className="object-contain" sizes="448px" draggable={false} />
+              <Image unoptimized src={getFileUrl(beforePhoto)} alt="Foto antes" fill className="object-contain" sizes="448px" draggable={false} />
               <span className={`absolute left-3 top-3 z-10 ${label}`}>Antes · {formatDateTime(beforeRec.recorded_at)}</span>
             </div>
 
@@ -264,7 +264,7 @@ export default function PhotoComparisonModal({ isOpen, onClose, records, userHei
               { photo: afterPhoto, rec: afterRec, title: 'Depois', side: 'right-3' },
             ].map((item) => (
               <div key={item.title} className="relative aspect-[3/4] overflow-hidden rounded-card border border-border-subtle bg-black">
-                <Image src={getFileUrl(item.photo)} alt={`Foto ${item.title.toLowerCase()}`} fill className="object-contain" sizes="(min-width: 768px) 420px, 50vw" />
+                <Image unoptimized src={getFileUrl(item.photo)} alt={`Foto ${item.title.toLowerCase()}`} fill className="object-contain" sizes="(min-width: 768px) 420px, 50vw" />
                 <span className={`absolute top-3 ${item.side} ${label}`}>
                   {item.title} · {formatDateTime(item.rec.recorded_at)}
                 </span>

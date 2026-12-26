@@ -1,6 +1,6 @@
 'use client'
 
-import { type FormEvent, memo, useCallback, useMemo, useState } from 'react'
+import { type FormEvent, memo, useCallback, useEffect, useRef, useState } from 'react'
 import Link from 'next/link'
 import { useRouter } from 'next/navigation'
 import {
@@ -17,10 +17,10 @@ import {
 
 import { extractErrorMessage } from '@/lib/api'
 import { toLocalDateTimeInput } from '@/lib/dates'
-import { formatDateTime } from '@/lib/utils'
+import { formatDate, formatDateTime } from '@/lib/utils'
 import * as clinicalService from '@/lib/services/clinicalService'
 import type { ClinicalResponse } from '@/types'
-import { BIOMARKERS } from '@/lib/constants/biomarkers'
+import ClinicalReviewForm, { processing } from '@/components/clinical/ClinicalReviewForm'
 import { usePagination } from '@/lib/hooks/usePagination'
 import Button from '@/components/ui/Button'
 import FileUpload from '@/components/ui/FileUpload'
@@ -36,8 +36,7 @@ const SpecialtyPanels = dynamic(() => import('@/components/clinical/SpecialtyPan
   loading: () => <Skeleton className="h-64 w-full rounded-card" />,
 })
 
-type MarkerEntry = { name: string; value: string | number; unit: string; status: string | null }
-type StatusFilter = 'todos' | 'alertas' | 'normais'
+type StatusFilter = 'todos' | 'alertas' | 'normais' | 'pendentes'
 
 // ─── badge de validação ────────────────────────────────────────────────────────
 
@@ -55,101 +54,6 @@ function ValidationBadge({ validated }: { validated: boolean }) {
       <TriangleAlert className="h-3 w-3" strokeWidth={2} />
       Pendente
     </span>
-  )
-}
-
-// ─── formulário de fallback (inserção manual) ─────────────────────────────────
-
-function FallbackForm({
-  record,
-  onSaved,
-}: {
-  record: ClinicalResponse
-  onSaved: (updated: ClinicalResponse) => void
-}) {
-  // M-1: pré-preenche com dados já extraídos pela IA
-  const [values, setValues] = useState<Record<string, string>>(() => {
-    const extracted = record.extracted_data?.markers ?? []
-    return Object.fromEntries(
-      (extracted as Array<{ name: string; value: string | number }>)
-        .map((m) => [m.name, String(m.value)])
-    )
-  })
-  const [saving, setSaving] = useState(false)
-  const [error, setError] = useState<string | null>(null)
-
-  function setMarker(name: string, val: string) {
-    setValues((prev) => ({ ...prev, [name]: val }))
-  }
-
-  async function handleSave(e: FormEvent) {
-    e.preventDefault()
-    setSaving(true)
-    setError(null)
-
-    const markers = BIOMARKERS.filter((m) => values[m.name]?.trim()).map((m) => ({
-      name: m.name,
-      value: values[m.name].trim(),
-      unit: m.unit,
-      reference_range: m.reference,
-      status: null,
-    }))
-
-    if (!markers.length) {
-      setError('Preencha ao menos um marcador antes de salvar.')
-      setSaving(false)
-      return
-    }
-
-    try {
-      const updated = await clinicalService.patchClinicalData(record.id, {
-        engine: 'local_cv',
-        status: 'manual',
-        markers,
-      })
-      onSaved(updated)
-    } catch (err) {
-      setError(extractErrorMessage(err))
-    } finally {
-      setSaving(false)
-    }
-  }
-
-  return (
-    <div className="rounded-card border border-warn/25 bg-warn-soft p-5">
-      <div className="mb-4 flex items-start gap-3">
-        <TriangleAlert className="mt-0.5 h-5 w-5 flex-shrink-0 text-warn" strokeWidth={1.75} />
-        <div>
-          <p className="font-medium text-warn">Extração automática incompleta</p>
-          <p className="text-sm text-warn">
-            Preencha os marcadores disponíveis no laudo manualmente.
-          </p>
-        </div>
-      </div>
-
-      <form onSubmit={handleSave} className="space-y-4">
-        <div className="grid grid-cols-2 gap-x-4 gap-y-3 sm:grid-cols-3">
-          {BIOMARKERS.map((m) => (
-            <Input
-              key={m.name}
-              label={m.name}
-              type="text"
-              inputMode="decimal"
-              value={values[m.name] ?? ''}
-              onChange={(e) => setMarker(m.name, e.target.value)}
-              placeholder="—"
-              helpText={`${m.unit} · ref: ${m.reference}`}
-            />
-          ))}
-        </div>
-
-        {error && <p className="text-sm text-alert">{error}</p>}
-
-        <Button type="submit" loading={saving} variant="secondary">
-          Salvar dados manuais
-        </Button>
-      </form>
-    </div>
   )
 }
 
@@ -177,10 +81,9 @@ const ClinicalCard = memo(function ClinicalCard({
   const [deleteError, setDeleteError] = useState<string | null>(null)
   const [confirmDelete, setConfirmDelete] = useState(false)
 
-  const markers = record.extracted_data?.markers as MarkerEntry[] | undefined
-
-  const hasMarkers = markers && markers.length > 0
-  const needsFallback = !hasMarkers
+  const data = record.extracted_data
+  const markers = data?.markers ?? []
+  const pending = processing(record)
 
   async function handleDelete() {
     if (!confirmDelete) {
@@ -212,7 +115,12 @@ const ClinicalCard = memo(function ClinicalCard({
       {/* cabeçalho */}
       <div className="flex items-center justify-between">
         <div>
-          <p className="font-medium text-text-1">{formatDateTime(record.recorded_at)}</p>
+          <p className="font-medium text-text-1">{data?.exam_type || 'Exame clínico'}</p>
+          <p className="text-xs text-text-2">
+            {data?.exam_date && `Coleta em ${formatDate(data.exam_date)} · `}
+            Registro em {formatDateTime(record.recorded_at)}
+          </p>
+          {data?.lab_name && <p className="text-xs text-text-3">{data.lab_name}</p>}
           <div className="mt-1 flex flex-wrap items-center gap-2">
             {record.extraction_engine && (
               <span className="rounded-full border border-border-strong bg-white/5 px-2 py-0.5 text-xs text-text-2">
@@ -220,14 +128,12 @@ const ClinicalCard = memo(function ClinicalCard({
               </span>
             )}
             <ValidationBadge validated={record.is_validated} />
-            {!record.is_validated && (
-              <Link
-                href={`/clinical/manual-mapping?id=${record.id}`}
-                className="text-xs font-medium text-accent transition hover:text-accent"
-              >
-                Mapear agora
-              </Link>
-            )}
+            <Link
+              href={`/clinical/manual-mapping?id=${record.id}`}
+              className="text-xs font-medium text-accent hover:underline"
+            >
+              {pending ? 'Acompanhar extração' : 'Revisar laudo'}
+            </Link>
             {record.file_path && (
               <span className="flex items-center gap-1 text-xs text-text-3">
                 <Paperclip className="h-3 w-3" strokeWidth={2} />
@@ -271,45 +177,49 @@ const ClinicalCard = memo(function ClinicalCard({
         </div>
       </div>
 
-      {/* marcadores */}
-      {hasMarkers ? (
-        <div className="grid grid-cols-2 gap-x-4 gap-y-1.5 sm:grid-cols-3">
-          {markers.map((m) => (
-            <div key={m.name} className="flex items-center justify-between gap-2 text-xs">
-              <span className="truncate text-text-3">{m.name}</span>
-              <span className={`flex items-center gap-1 font-medium tabular-nums ${statusColor(m.status)}`}>
-                <MarkerStatusIcon status={m.status} />
-                {m.value} {m.unit}
-              </span>
-            </div>
-          ))}
-        </div>
+      {pending ? (
+        <p className="text-sm text-text-2">Extração em andamento.</p>
       ) : (
-        <div className="flex items-center justify-between">
-          <p className="text-sm text-text-3">Nenhum dado extraído</p>
-          {needsFallback && (
-            <button
-              type="button"
-              onClick={() => setShowFallback((v) => !v)}
-              className="text-xs font-medium text-warn hover:underline"
-            >
-              {showFallback ? 'Fechar' : 'Inserir manualmente'}
-            </button>
+        <>
+          {data?.fallback_reason && !showFallback && <p className="text-sm text-warn">{data.fallback_reason}</p>}
+          {!showFallback && markers.length > 0 && (
+            <ul className="divide-y divide-border-subtle text-sm">
+              {markers.map((m, index) => {
+                const status = record.is_validated ? m.status : null
+                return (
+                  <li key={index} className="flex flex-wrap items-center justify-between gap-2 py-2">
+                    <div className="min-w-0">
+                      <p className="break-words text-text-2">{m.name}</p>
+                      {m.reference_range && <p className="text-xs text-text-3">Referência {m.reference_range}</p>}
+                    </div>
+                    <div className="text-right">
+                      <p className="font-medium tabular-nums text-text-1">{m.value} {m.unit}</p>
+                      <p className={`flex items-center gap-1 text-xs ${statusColor(status)}`}>
+                        <MarkerStatusIcon status={status} />
+                        {record.is_validated ? status ?? 'Sem classificação' : 'Aguardando revisão'}
+                      </p>
+                    </div>
+                  </li>
+                )
+              })}
+            </ul>
           )}
-        </div>
+          {!markers.length && !showFallback && <p className="text-sm text-text-3">Sem resultados extraídos.</p>}
+          <button type="button" className="text-sm font-medium text-accent hover:underline"
+            onClick={() => setShowFallback((open) => !open)} aria-expanded={showFallback}>
+            {showFallback ? 'Cancelar edição' : markers.length ? 'Editar resultados' : 'Inserir manualmente'}
+          </button>
+          {showFallback && (
+            <ClinicalReviewForm
+              record={record}
+              onSaved={(updated) => {
+                setShowFallback(false)
+                onUpdated(updated)
+              }}
+            />
+          )}
+        </>
       )}
-
-      {/* fallback inline para registros sem dados */}
-      {showFallback && needsFallback && (
-        <FallbackForm
-          record={record}
-          onSaved={(updated) => {
-            onUpdated(updated)
-            setShowFallback(false)
-          }}
-        />
-      )}
-
       {record.notes && <p className="text-xs text-text-3 italic">{record.notes}</p>}
     </div>
   )
@@ -319,11 +229,8 @@ const ClinicalCard = memo(function ClinicalCard({
 // isolado em componente próprio: recordedAt/notes/file/etc ficam fora de ClinicalPage,
 // então digitar aqui não re-renderiza a lista de histórico ao lado
 
-function NewExamForm({
-  onCreated,
-}: {
-  onCreated: (created: ClinicalResponse) => void
-}) {
+function NewExamForm() {
+  const retry = useRef<{ signature: string; key: string; file: File | null } | null>(null)
   const router = useRouter()
 
   // B-1: recordedAt inicializado com lazy initializer para evitar hydration mismatch
@@ -338,23 +245,18 @@ function NewExamForm({
     setFormError(null)
     setSubmitting(true)
 
-    const fd = new FormData()
-    fd.append('recorded_at', new Date(recordedAt).toISOString())
-    if (notes) fd.append('notes', notes)
-    if (file) fd.append('file', file)
-
     try {
-      const created = await clinicalService.createClinical(fd)
-      setNotes('')
-      setFile(null)
-
-      // extração não validada → abre tela de mapeamento manual com o laudo ao lado
-      if (!created.is_validated) {
-        router.push(`/clinical/manual-mapping?id=${created.id}`)
-        return
+      const signature = JSON.stringify([recordedAt, notes])
+      if (!retry.current || retry.current.signature !== signature || retry.current.file !== file) {
+        retry.current = { signature, key: crypto.randomUUID(), file }
       }
-
-      onCreated(created)
+      const fd = new FormData()
+      fd.append('request_id', retry.current.key)
+      fd.append('recorded_at', new Date(recordedAt).toISOString())
+      if (notes) fd.append('notes', notes)
+      if (file) fd.append('file', file)
+      const created = await clinicalService.createClinical(fd)
+      router.push(`/clinical/manual-mapping?id=${created.id}`)
     } catch (err) {
       setFormError(extractErrorMessage(err))
     } finally {
@@ -412,75 +314,31 @@ function NewExamForm({
 const STATUS_FILTERS: { value: StatusFilter; label: string }[] = [
   { value: 'todos', label: 'Todos' },
   { value: 'alertas', label: 'Com alertas' },
-  { value: 'normais', label: 'Normais' },
+  { value: 'normais', label: 'Na faixa' },
+  { value: 'pendentes', label: 'Pendentes' },
 ]
 
-function examMatchesFilter(record: ClinicalResponse, query: string, statusFilter: StatusFilter): boolean {
-  const markers = (record.extracted_data?.markers as MarkerEntry[] | undefined) ?? []
-
-  const matchesQuery =
-    !query.trim() || markers.some((m) => m.name.toLowerCase().includes(query.trim().toLowerCase()))
-
-  if (!matchesQuery) return false
-  if (statusFilter === 'todos') return true
-
-  const hasAlert = markers.some((m) => m.status === 'alto' || m.status === 'baixo')
-  if (statusFilter === 'alertas') return hasAlert
-  // "normais": precisa ter ao menos um marcador e nenhum alterado
-  return markers.length > 0 && !hasAlert
-}
-
-// ─── página ───────────────────────────────────────────────────────────────────
-
 export default function ClinicalPage() {
-  const [justCreated, setJustCreated] = useState<ClinicalResponse | null>(null)
-  const [showFallbackOnNew, setShowFallbackOnNew] = useState(false)
+  const [query, setQuery] = useState('')
   const [searchQuery, setSearchQuery] = useState('')
   const [statusFilter, setStatusFilter] = useState<StatusFilter>('todos')
   // incrementado a cada mudança nos exames para os painéis recarregarem
   const [panelsVersion, setPanelsVersion] = useState(0)
 
-  // M-4: paginação com hook usePagination
+  useEffect(() => {
+    const timer = setTimeout(() => setQuery(searchQuery.trim()), 300)
+    return () => clearTimeout(timer)
+  }, [searchQuery])
+
   const pagination = usePagination<ClinicalResponse>({
-    fetcher: (skip, limit) => clinicalService.listClinical(skip, limit),
+    fetcher: (skip, limit) => clinicalService.listClinical(skip, limit, { q: query, state: statusFilter }),
+    resetKey: JSON.stringify([query, statusFilter, panelsVersion]),
     pageSize: 20,
   })
 
-  // identidades estáveis evitam que ClinicalCard memoizado re-renderize à toa
-  const updateRecord = useCallback(
-    (updated: ClinicalResponse) => {
-      pagination.updateItem((r) => r.id === updated.id, () => updated)
-      setJustCreated((prev) => (prev?.id === updated.id ? updated : prev))
-      setPanelsVersion((v) => v + 1)
-    },
-    [pagination.updateItem],
-  )
+  const updateRecord = useCallback(() => setPanelsVersion((v) => v + 1), [])
 
-  const handleDelete = useCallback(
-    (id: number) => {
-      pagination.removeItem((r) => r.id === id)
-      setJustCreated((prev) => (prev?.id === id ? null : prev))
-      setPanelsVersion((v) => v + 1)
-    },
-    [pagination.removeItem],
-  )
-
-  const handleCreated = useCallback(
-    (created: ClinicalResponse) => {
-      // M-4: adiciona no início sem refetch
-      pagination.prependItem(created)
-      setJustCreated(created)
-      setShowFallbackOnNew(false)
-      setPanelsVersion((v) => v + 1)
-    },
-    [pagination.prependItem],
-  )
-
-  // filtro aplicado apenas sobre os exames já carregados na página atual
-  const filteredItems = useMemo(
-    () => pagination.items.filter((r) => examMatchesFilter(r, searchQuery, statusFilter)),
-    [pagination.items, searchQuery, statusFilter],
-  )
+  const handleDelete = updateRecord
   const isFiltering = searchQuery.trim() !== '' || statusFilter !== 'todos'
 
   return (
@@ -494,44 +352,10 @@ export default function ClinicalPage() {
 
       <SpecialtyPanels refreshKey={panelsVersion} />
 
-      <div className="grid gap-8 lg:grid-cols-[380px_1fr]">
+      <div className="grid items-start gap-8 lg:grid-cols-[350px_minmax(0,1fr)]">
         {/* formulário de envio */}
         <section className="space-y-4 rounded-card border border-border-subtle bg-surface-1 p-5 shadow-sm">
-          <NewExamForm onCreated={handleCreated} />
-
-          {/* resultado após envio */}
-          {justCreated && !showFallbackOnNew && (() => {
-            const markers = justCreated.extracted_data?.markers as MarkerEntry[] | undefined
-            return markers?.length ? (
-              <div className="rounded-card border border-ok/25 bg-ok-soft p-4">
-                <p className="mb-2 flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wider text-ok">
-                  <CircleCheck className="h-3.5 w-3.5" strokeWidth={2} />
-                  {markers.length} marcador(es) extraído(s)
-                </p>
-                <div className="space-y-1">
-                  {markers.map((m) => (
-                    <div key={m.name} className="flex justify-between text-xs">
-                      <span className="text-text-2">{m.name}</span>
-                      <span className="font-medium text-text-1">
-                        {m.value} {m.unit}
-                      </span>
-                    </div>
-                  ))}
-                </div>
-              </div>
-            ) : null
-          })()}
-
-          {/* fallback imediato quando extração falha */}
-          {justCreated && showFallbackOnNew && (
-            <FallbackForm
-              record={justCreated}
-              onSaved={(updated) => {
-                updateRecord(updated)
-                setShowFallbackOnNew(false)
-              }}
-            />
-          )}
+          <NewExamForm />
         </section>
 
         {/* histórico */}
@@ -551,13 +375,15 @@ export default function ClinicalPage() {
               <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-text-3" strokeWidth={2} />
               <input
                 type="text"
+                aria-label="Buscar por biomarcador"
+                maxLength={120}
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
                 placeholder="Buscar por biomarcador (ex: colesterol, glicemia...)"
                 className="min-h-11 w-full rounded-xl border border-border-strong bg-surface-0/50 py-2 pl-9 pr-3 text-sm text-text-1 outline-none transition placeholder:text-text-3 focus:border-accent/30 focus:ring-2 focus:ring-accent/30"
               />
             </div>
-            <div className="flex gap-1.5">
+            <div className="flex flex-wrap gap-1.5">
               {STATUS_FILTERS.map((f) => (
                 <button
                   key={f.value}
@@ -581,7 +407,7 @@ export default function ClinicalPage() {
             </div>
           ) : pagination.error ? (
             <p className="text-sm text-alert">{pagination.error}</p>
-          ) : pagination.items.length === 0 ? (
+          ) : pagination.items.length === 0 && !isFiltering ? (
             <div className="flex flex-col items-center justify-center gap-2.5 rounded-card border border-dashed border-border-strong py-12">
               <span className="flex h-9 w-9 items-center justify-center rounded-full bg-surface-0/50 text-text-3">
                 <FlaskConical className="h-4 w-4" strokeWidth={2} />
@@ -589,7 +415,7 @@ export default function ClinicalPage() {
               <p className="text-text-2">Nenhum exame cadastrado</p>
               <p className="text-xs text-text-3">Envie seu primeiro laudo ao lado</p>
             </div>
-          ) : filteredItems.length === 0 ? (
+          ) : pagination.items.length === 0 ? (
             <div className="flex flex-col items-center justify-center gap-2 rounded-card border border-dashed border-border-strong py-12">
               <p className="text-text-2">Nenhum exame corresponde ao filtro</p>
               <button
@@ -602,7 +428,7 @@ export default function ClinicalPage() {
           ) : (
             <>
               <ul className="space-y-4">
-                {filteredItems.map((r) => (
+                {pagination.items.map((r) => (
                   <ClinicalCard
                     key={r.id}
                     record={r}
@@ -611,8 +437,7 @@ export default function ClinicalPage() {
                   />
                 ))}
               </ul>
-              {/* M-4: botão "Ver mais", oculto durante filtragem, que atua só sobre a página carregada */}
-              {pagination.hasMore && !isFiltering && (
+              {pagination.hasMore && (
                 <div className="mt-4 flex justify-center">
                   <Button
                     variant="secondary"

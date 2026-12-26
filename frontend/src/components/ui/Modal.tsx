@@ -1,6 +1,6 @@
 'use client'
 
-import { type ReactNode, useEffect, useId, useRef } from 'react'
+import { type KeyboardEvent, type ReactNode, useId, useLayoutEffect, useRef } from 'react'
 import { X, type LucideIcon } from 'lucide-react'
 
 interface ModalProps {
@@ -24,6 +24,28 @@ const SIZES = {
   xl: 'max-w-4xl',
 }
 
+let openCount = 0
+let originalOverflow = ''
+
+function handleTab(event: KeyboardEvent<HTMLDialogElement>) {
+  if (event.key !== 'Tab' || event.defaultPrevented) return
+  const controls = Array.from(event.currentTarget.querySelectorAll<HTMLElement>(
+    'button,input,textarea,select,a[href],summary,[contenteditable="true"],[tabindex]',
+  )).filter(element => (
+    element.tabIndex >= 0 && !element.matches(':disabled') && !element.closest('[inert]') &&
+    element.getClientRects().length && getComputedStyle(element).visibility === 'visible'
+  ))
+  if (!controls.length) return
+  const first = controls[0]
+  const last = controls[controls.length - 1]
+  const current = document.activeElement
+  if (current === (event.shiftKey ? first : last) || !controls.some(control => control === current)) {
+    event.preventDefault()
+    const target = event.shiftKey ? last : first
+    target.focus()
+  }
+}
+
 // MODAL SOBRE O DIALOG NATIVO: FOCO PRESO, ESC FECHA E O FUNDO FICA INERTE
 export default function Modal({
   open,
@@ -40,21 +62,24 @@ export default function Modal({
   const titleId = useId()
   const descriptionId = useId()
 
-  // sincroniza o estado react com o dialog nativo
-  useEffect(() => {
+  // O botão de fechar sempre permite sair pelo teclado, inclusive durante uma carga.
+  useLayoutEffect(() => {
     const dialog = dialogRef.current
-    if (!dialog) return
-    if (open && !dialog.open) dialog.showModal()
-    if (!open && dialog.open) dialog.close()
-  }, [open])
-
-  // trava a rolagem da página por trás enquanto o modal está aberto
-  useEffect(() => {
-    if (!open) return
-    const previous = document.documentElement.style.overflow
+    if (!open || !dialog) return
+    const origin = document.activeElement
+    if (!openCount) originalOverflow = document.documentElement.style.overflow
+    openCount += 1
     document.documentElement.style.overflow = 'hidden'
+    dialog.showModal()
+    const preferred = dialog.querySelector<HTMLElement>('[data-initial-focus], [autofocus]')
+    preferred?.focus()
     return () => {
-      document.documentElement.style.overflow = previous
+      if (dialog.open) dialog.close()
+      openCount -= 1
+      if (!openCount) document.documentElement.style.overflow = originalOverflow
+      if (origin instanceof HTMLElement && origin.isConnected && document.activeElement === document.body) {
+        origin.focus({ preventScroll: true })
+      }
     }
   }, [open])
 
@@ -63,7 +88,10 @@ export default function Modal({
       ref={dialogRef}
       aria-labelledby={titleId}
       aria-describedby={description ? descriptionId : undefined}
-      onClose={onClose}
+      onKeyDown={handleTab}
+      onClose={event => {
+        if (open && !event.currentTarget.open) onClose()
+      }}
       onCancel={(event) => {
         // esc passa pelo estado react, que é quem decide fechar
         event.preventDefault()

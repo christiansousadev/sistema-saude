@@ -31,6 +31,8 @@ class PhysicalSummaryReport(BaseModel):
 class ClinicalSummaryReport(BaseModel):
     total_exams: int
     latest_exam_date: datetime | None
+    latest_lab_name: str | None = None
+    latest_exam_type: str | None = None
     latest_markers: list[dict[str, Any]]
     active_alerts: list[dict[str, Any]]
     validated_exams_count: int

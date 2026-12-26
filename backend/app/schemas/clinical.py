@@ -9,7 +9,7 @@ ClinicalDataUpdate aceita ExtractedDataSchema diretamente (com model_dump).
 from datetime import date, datetime
 from typing import Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 from app.db.models import EngineMode
 
@@ -17,11 +17,29 @@ from app.db.models import EngineMode
 class MarkerItem(BaseModel):
     """Marcador laboratorial individual extraído do laudo."""
 
-    name: str
+    model_config = {"extra": "allow", "allow_inf_nan": False}
+
+    name: str = Field(min_length=1, max_length=150)
     value: float | str
-    unit: str = ""
-    reference_range: str | None = None
+    unit: str = Field(default="", max_length=40)
+    reference_range: str | None = Field(default=None, max_length=120)
     status: Literal["normal", "alto", "baixo"] | None = None
+    source_index: int | None = Field(default=None, ge=0)
+    classification_source: Literal["report", "range", "catalog", "unknown"] | None = None
+
+    @field_validator("name", "value", mode="before")
+    @classmethod
+    def nonempty(cls, value):
+        if isinstance(value, bool) or (isinstance(value, str) and not value.strip()):
+            raise ValueError("Informe o nome e o resultado do marcador.")
+        if isinstance(value, str) and value.strip().lower() in {"nan", "infinity", "-infinity", "inf", "-inf"}:
+            raise ValueError("Resultado inválido.")
+        return value
+
+    @field_validator("unit", mode="before")
+    @classmethod
+    def optional_unit(cls, value):
+        return "" if value is None else value
 
 
 class ExtractedDataSchema(BaseModel):
@@ -34,15 +52,16 @@ class ExtractedDataSchema(BaseModel):
 
     engine: Literal["llm", "local_cv", "manual"]
     status: str
-    markers: list[MarkerItem] = Field(default_factory=list)
+    markers: list[MarkerItem] = Field(default_factory=list, max_length=500)
     exam_type: str | None = None
     exam_date: date | None = None
     lab_name: str | None = None
     summary: str | None = None
+    fallback_reason: str | None = None
     risk_level: Literal["low", "normal", "moderate", "high", "critical"] | None = None
     confidence_score: float | None = Field(default=None, ge=0.0, le=1.0)
     # campos extras são preservados (para engines de terceiros)
-    model_config = {"extra": "allow"}
+    model_config = {"extra": "allow", "allow_inf_nan": False}
 
 
 class ClinicalCreate(BaseModel):
@@ -54,9 +73,19 @@ class ClinicalDataUpdate(BaseModel):
     # exige o mesmo shape da resposta (engine/status obrigatórios) para não persistir dado incompleto
     extracted_data: ExtractedDataSchema
     notes: str | None = None
+    expected_revision: int | None = Field(default=None, ge=0)
+    removed_indices: list[int] = Field(default_factory=list, max_length=500)
+
+    @field_validator("extracted_data")
+    @classmethod
+    def require_markers(cls, value: ExtractedDataSchema) -> ExtractedDataSchema:
+        if not value.markers:
+            raise ValueError("Confirme ao menos um marcador do laudo.")
+        return value
 
 
 class ClinicalResponse(BaseModel):
+    revision: int = 0
     id: int
     user_id: int
     recorded_at: datetime

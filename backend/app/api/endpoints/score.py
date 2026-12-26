@@ -17,13 +17,8 @@ router = APIRouter(prefix="/score", tags=["score"])
 
 # GARANTE QUE OS EXAMES DO USUARIO ESTEJAM NORMALIZADOS ANTES DO CALCULO
 def _ensure_results(db: Session, user_id: int, sex: str | None) -> None:
-    try:
-        index = biomarker_catalog.load_index(db)
-        biomarker_catalog.ensure_user_results_synced(db, user_id, index, sex)
-    except Exception as exc:
-        # sem normalização o pilar de exames usa só a recência; o índice continua disponível
-        db.rollback()
-        logger.error({"event": "score_results_sync_error", "user_id": user_id, "error": str(exc)})
+    index = biomarker_catalog.load_index(db)
+    biomarker_catalog.ensure_user_results_synced(db, user_id, index, sex)
 
 
 # CALCULA O VITALITY SCORE DO DIA COM A DECOMPOSICAO POR PILAR
@@ -43,13 +38,11 @@ def get_today_score(
             "event": "vitality_score_computed",
             "user_id": current_user.id,
             "date": str(day),
-            "score": result["score"],
-            "coverage": result["coverage"],
             "algo_version": result["algo_version"],
         })
         return VitalityScoreResponse(**result)
     except Exception as exc:
-        logger.error({"event": "vitality_score_error", "user_id": current_user.id, "error": str(exc)})
+        logger.error({"event": "vitality_score_error", "user_id": current_user.id, "error": type(exc).__name__})
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail="erro ao calcular índice de vitalidade",
@@ -72,6 +65,7 @@ def get_score_history(
         scored = [day["score"] for day in history if day["score"] is not None]
         return ScoreHistoryResponse(
             days=days,
+            recorded_dates=[day["date"] for day in history if day.get("observed")],
             points=[
                 ScoreHistoryPoint(date=day["date"], score=day["score"], coverage=day["coverage"])
                 for day in history
@@ -80,7 +74,7 @@ def get_score_history(
             algo_version=vitality_score.ALGO_VERSION,
         )
     except Exception as exc:
-        logger.error({"event": "vitality_score_history_error", "user_id": current_user.id, "error": str(exc)})
+        logger.error({"event": "vitality_score_history_error", "user_id": current_user.id, "error": type(exc).__name__})
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail="erro ao carregar histórico do índice de vitalidade",

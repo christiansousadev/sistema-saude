@@ -159,7 +159,7 @@ def build_weekly_series(
 
     # medições em ordem cronológica: a última de cada semana prevalece
     for measurement in sorted(measurements, key=lambda m: m.recorded_at):
-        bucket = series.get(week_start(measurement.recorded_at.date()))
+        bucket = series.get(week_start(getattr(measurement, "local_date", None) or measurement.recorded_at.date()))
         if bucket is None:
             continue
         if measurement.weight_kg is not None:

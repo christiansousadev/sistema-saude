@@ -74,12 +74,12 @@ function AnalyteRow({ analyte }: { analyte: PanelAnalyte }) {
             range={range}
             context="desde o exame anterior"
           />
-          {analyte.status && (
+          {analyte.status ? (
             <span className={`flex items-center gap-1 text-[11px] font-medium ${tone.text}`}>
               <span className={`h-1.5 w-1.5 rounded-full ${tone.dot}`} aria-hidden="true" />
               {STATUS_LABELS[analyte.status]}
             </span>
-          )}
+          ) : <span className="text-[11px] text-text-3">Sem classificação</span>}
         </div>
       </div>
     </li>
@@ -108,7 +108,7 @@ export default function SpecialtyPanels({ refreshKey = 0 }: SpecialtyPanelsProps
           current === ALL || res.panels.some((p) => p.specialty === current) ? current : ALL,
         )
       } catch (err) {
-        console.error('[specialty-panels] falha ao carregar painéis', err)
+        console.error('[specialty-panels] falha ao carregar painéis')
         if (isMounted) setError(extractErrorMessage(err))
       } finally {
         if (isMounted) setLoading(false)
@@ -202,10 +202,14 @@ export default function SpecialtyPanels({ refreshKey = 0 }: SpecialtyPanelsProps
 
       <div role="tabpanel" className="rounded-card border border-border-subtle bg-surface-1">
         <div className="flex flex-wrap items-center justify-between gap-3 border-b border-border-subtle px-4 py-3">
-          <div className="flex items-center gap-5">
+          <div className="flex flex-wrap items-center gap-5">
             <div>
               <p className="eyebrow">Analitos</p>
               <p className="metric mt-0.5 text-lg font-semibold text-text-1">{totals.total}</p>
+            </div>
+            <div>
+              <p className="eyebrow">Sem classificação</p>
+              <p className="metric mt-0.5 text-lg font-semibold text-text-2">{totals.total - totals.inRange - totals.outOfRange}</p>
             </div>
             <div>
               <p className="eyebrow">Na faixa</p>
@@ -261,8 +265,8 @@ export default function SpecialtyPanels({ refreshKey = 0 }: SpecialtyPanelsProps
                 </p>
               )}
               <ul className="divide-y divide-border-subtle">
-                {analytes.map((analyte) => (
-                  <AnalyteRow key={`${analyte.analyte_code ?? analyte.name}-${analyte.exam_id}`} analyte={analyte} />
+                {analytes.map((analyte, index) => (
+                  <AnalyteRow key={`${analyte.analyte_code ?? analyte.name}-${analyte.exam_id}-${index}`} analyte={analyte} />
                 ))}
               </ul>
             </div>
@@ -271,7 +275,7 @@ export default function SpecialtyPanels({ refreshKey = 0 }: SpecialtyPanelsProps
 
         {statusFilter === 'alterados' && totals.outOfRange === 0 && (
           <p className="px-4 py-8 text-center text-sm text-text-3">
-            Nenhum analito fora da faixa {activeTab === ALL ? 'nos seus exames' : 'nesta especialidade'}.
+            Nenhum resultado classificado fora da faixa {activeTab === ALL ? 'nos seus exames' : 'nesta especialidade'}.
           </p>
         )}
       </div>

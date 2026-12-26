@@ -18,7 +18,7 @@ if alembic_cfg.config_file_name is not None:
     fileConfig(alembic_cfg.config_file_name)
 
 # sobrescreve a url placeholder do alembic.ini pelo valor real vindo do .env
-alembic_cfg.set_main_option("sqlalchemy.url", settings.DATABASE_URL)
+alembic_cfg.set_main_option("sqlalchemy.url", settings.DATABASE_URL.replace("%", "%%"))
 
 target_metadata = Base.metadata
 

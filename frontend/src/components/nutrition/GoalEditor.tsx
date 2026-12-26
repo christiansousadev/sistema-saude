@@ -84,7 +84,7 @@ export default function GoalEditor({ goal, onSaved, onCancel }: GoalEditorProps)
       if (payload.sex && payload.sex !== user?.sex) await refreshUser()
       onSaved(saved)
     } catch (err) {
-      console.error('[goal-editor] falha ao salvar meta', err)
+      console.error('[goal-editor] falha ao salvar meta')
       setError(extractErrorMessage(err))
     } finally {
       setSaving(false)

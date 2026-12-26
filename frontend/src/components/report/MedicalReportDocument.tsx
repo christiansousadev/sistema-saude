@@ -32,7 +32,7 @@ const TREND_STYLES: Record<string, string> = {
 
 function MarkerStatusChip({ status }: { status: string | null }) {
   const style = status ? STATUS_STYLES[status] : null
-  if (!style) return <span className={`text-[11px] ${MUTED}`}>Sem status</span>
+  if (!style) return <span className={`text-[11px] ${MUTED}`}>Sem classificação</span>
   return (
     <span className={`inline-block rounded-full border px-2 py-0.5 text-[10px] font-medium ${style.classes}`}>
       {style.label}
@@ -157,8 +157,11 @@ export default function MedicalReportDocument({ report, audience }: MedicalRepor
           )}
         </div>
 
+        {(clinical.latest_exam_type || clinical.latest_lab_name) && (
+          <p className="text-sm">{[clinical.latest_exam_type, clinical.latest_lab_name].filter(Boolean).join(' · ')}</p>
+        )}
         {clinical.latest_markers.length === 0 ? (
-          <p className={`py-4 text-sm ${MUTED}`}>Nenhum exame laboratorial registrado.</p>
+          <p className={`py-4 text-sm ${MUTED}`}>Nenhum resultado confirmado disponível.</p>
         ) : (
           <>
             {/* tabela em telas largas e na impressão */}
@@ -174,8 +177,8 @@ export default function MedicalReportDocument({ report, audience }: MedicalRepor
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-border-subtle print:divide-slate-300">
-                  {clinical.latest_markers.map((marker) => (
-                    <tr key={marker.name} className="break-inside-avoid">
+                  {clinical.latest_markers.map((marker, index) => (
+                    <tr key={index} className="break-inside-avoid">
                       <td className={`p-3 font-medium ${STRONG}`}>{marker.name}</td>
                       <td className={`metric p-3 font-semibold ${STRONG}`}>
                         {marker.value} {marker.unit}
@@ -195,8 +198,8 @@ export default function MedicalReportDocument({ report, audience }: MedicalRepor
 
             {/* cartões no celular, onde a tabela forçaria rolagem horizontal */}
             <ul className="space-y-2 sm:hidden print:hidden">
-              {clinical.latest_markers.map((marker) => (
-                <li key={marker.name} className={`${BOX} p-3.5`}>
+              {clinical.latest_markers.map((marker, index) => (
+                <li key={index} className={`${BOX} p-3.5`}>
                   <div className="flex items-start justify-between gap-3">
                     <span className={`text-sm font-medium ${STRONG}`}>{marker.name}</span>
                     <MarkerStatusChip status={marker.status} />

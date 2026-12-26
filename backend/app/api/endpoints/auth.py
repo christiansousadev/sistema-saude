@@ -1,27 +1,36 @@
-import json
+import hashlib
 import logging
+import secrets
 import time
 from datetime import datetime, timedelta, timezone
-from typing import Annotated
 
-from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
+import pyotp
+from fastapi import APIRouter, HTTPException, Request, Response
+from fastapi.responses import JSONResponse
+from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.orm import Session
 
 from app.config import settings
-from app.core.deps import CurrentUser
+from app.core.deps import CurrentUser, DBSession, _extract_token
 from app.core.limiter import limiter
 from app.core.security import (
+    ACCESS_TOKEN_SHORT_MINUTES,
     REFRESH_TOKEN_EXPIRE_DAYS,
     create_access_token,
-    create_short_access_token,
+    decode_access_token,
+    decrypt_totp_secret,
+    encrypt_totp_secret,
     generate_family_id,
     generate_refresh_token,
     hash_password,
     verify_password,
 )
-from app.db.models import RefreshToken, User
-from app.db.session import get_db
+from app.db.models import DoctorShareToken, RefreshToken, User
 from app.schemas.auth import (
+    Reauthentication,
+    RecoveryRequest,
+    RecoveryResponse,
     User2FASetupResponse,
     User2FAStatusResponse,
     User2FAVerifyRequest,
@@ -32,440 +41,313 @@ from app.schemas.auth import (
 )
 
 logger = logging.getLogger("audit.auth")
-
 router = APIRouter(prefix="/auth", tags=["auth"])
-
-# nome do cookie HttpOnly que armazena o JWT
-_COOKIE_TOKEN = "ss_access_token"
-# cookie legível por JS — contém apenas o timestamp de expiração (não o token)
-_COOKIE_EXP = "ss_session_exp"
-# M-5a: cookie HttpOnly para refresh token
-_COOKIE_REFRESH = "ss_refresh_token"
+_AUTH_PATH = "/api/v1/auth"
+_LEGACY_PATH = f"{_AUTH_PATH}/refresh"
 
 
-def _set_auth_cookies(response: Response, token: str, expire_minutes: int | None = None) -> None:
-    """Define os dois cookies de autenticação na resposta."""
-    minutes = expire_minutes or settings.ACCESS_TOKEN_EXPIRE_MINUTES
-    max_age = minutes * 60
-    exp_ts = int(time.time()) + max_age
-    # em produção usa HTTPS → secure=True
-    secure = settings.APP_ENV == "production"
-
-    # cookie principal: HttpOnly impede acesso via JS (proteção XSS)
-    response.set_cookie(
-        key=_COOKIE_TOKEN,
-        value=token,
-        httponly=True,
-        secure=secure,
-        samesite="lax",
-        max_age=max_age,
-        path="/",
-    )
-    # cookie de expiração: legível por JS para evitar requisição desnecessária ao /auth/me
-    response.set_cookie(
-        key=_COOKIE_EXP,
-        value=str(exp_ts),
-        httponly=False,
-        secure=secure,
-        samesite="lax",
-        max_age=max_age,
-        path="/",
-    )
+def _digest(value: str) -> str:
+    return hashlib.sha256(value.encode()).hexdigest()
 
 
-def _set_refresh_cookie(response: Response, refresh_token: str) -> None:
-    """M-5a: Define o cookie HttpOnly do refresh token."""
-    secure = settings.APP_ENV == "production"
-    max_age = REFRESH_TOKEN_EXPIRE_DAYS * 24 * 60 * 60
-    response.set_cookie(
-        key=_COOKIE_REFRESH,
-        value=refresh_token,
-        httponly=True,
-        secure=secure,
-        samesite="lax",
-        max_age=max_age,
-        path="/api/v1/auth/refresh",  # cookie disponível apenas na rota de refresh
-    )
+def _utc(value: datetime) -> datetime:
+    return value if value.tzinfo is not None else value.replace(tzinfo=timezone.utc)
 
 
 def _clear_auth_cookies(response: Response) -> None:
-    """Remove os cookies de autenticação (logout / sessão inválida)."""
-    response.delete_cookie(key=_COOKIE_TOKEN, path="/")
-    response.delete_cookie(key=_COOKIE_EXP, path="/")
-    response.delete_cookie(key=_COOKIE_REFRESH, path="/api/v1/auth/refresh")
+    response.delete_cookie("ss_access_token", path="/")
+    response.delete_cookie("ss_session_exp", path="/")
+    response.delete_cookie("ss_refresh_token", path=_LEGACY_PATH)
+    response.delete_cookie("ss_refresh_token", path=_AUTH_PATH)
 
 
-# REGISTRA NOVO USUARIO NO SISTEMA
-@router.post("/register", response_model=UserResponse, status_code=status.HTTP_201_CREATED)
-def register(
-    payload: UserRegister,
-    db: Annotated[Session, Depends(get_db)],
-):
+def _invalid_session() -> JSONResponse:
+    # httpexception descartaria os cabeçalhos da resposta injetada
+    response = JSONResponse({"detail": "sessão inválida ou expirada"}, status_code=401)
+    _clear_auth_cookies(response)
+    return response
+
+
+def _issue_session(
+    db: Session, user: User, response: Response, family: str | None = None
+) -> None:
+    family = family or generate_family_id()
+    raw = generate_refresh_token()
+    refresh_ttl = timedelta(days=REFRESH_TOKEN_EXPIRE_DAYS)
+    access_ttl = timedelta(minutes=ACCESS_TOKEN_SHORT_MINUTES)
+    access = create_access_token(
+        {"sub": user.email, "sid": family, "sv": user.session_version},
+        expires_delta=access_ttl,
+    )
+    db.add(RefreshToken(
+        user_id=user.id,
+        token=_digest(raw),
+        family_id=family,
+        expires_at=datetime.now(timezone.utc) + refresh_ttl,
+    ))
+    db.commit()
+
+    secure = settings.APP_ENV == "production"
+    seconds = int(access_ttl.total_seconds())
+    response.set_cookie("ss_access_token", access, max_age=seconds, httponly=True, secure=secure, samesite="lax")
+    response.set_cookie("ss_session_exp", str(int(time.time()) + seconds), max_age=seconds,
+                        secure=secure, samesite="lax")
+    response.delete_cookie("ss_refresh_token", path=_LEGACY_PATH)
+    response.set_cookie("ss_refresh_token", raw, max_age=int(refresh_ttl.total_seconds()),
+                        path=_AUTH_PATH, httponly=True, secure=secure, samesite="lax")
+
+
+def _locked_user_for_refresh(db: Session, digest: str) -> User | None:
+    # serializa rotação, saída e recuperação por conta antes de reler o token
+    owner = select(RefreshToken.user_id).where(RefreshToken.token == digest).scalar_subquery()
+    return db.query(User).filter(User.id == owner).with_for_update().populate_existing().one_or_none()
+
+
+def _locked_current(db: Session, current: User) -> User:
+    version = current.session_version
+    user = db.query(User).filter_by(id=current.id).with_for_update().populate_existing().one_or_none()
+    if not user or not user.is_active or user.session_version != version:
+        raise HTTPException(401, "sessão expirada")
+    return user
+
+
+def _revoke_family(db: Session, family_id: str) -> None:
+    db.query(RefreshToken).filter_by(family_id=family_id, revoked=False).update({"revoked": True})
+
+
+def _revoke_everywhere(db: Session, user: User) -> None:
+    user.session_version += 1
+    db.query(RefreshToken).filter_by(user_id=user.id, revoked=False).update({"revoked": True})
+
+
+def _totp_valid(encrypted: str | None, code: str | None) -> bool:
+    if not encrypted or not code:
+        return False
+    secret = decrypt_totp_secret(encrypted)
+    return bool(secret and pyotp.TOTP(secret).verify(code, valid_window=1))
+
+
+def _reauthenticate(user: User, payload: Reauthentication) -> None:
+    if not verify_password(payload.password, user.hashed_password) or (
+        user.is_totp_enabled and not _totp_valid(user.totp_secret, payload.totp_code)
+    ):
+        raise HTTPException(403, "confira a senha e o código do autenticador")
+
+
+def _replace_recovery_code(user: User) -> str:
+    code = secrets.token_urlsafe(32)
+    user.recovery_code_hash = _digest(code)
+    return code
+
+
+def _clear_pending(user: User) -> None:
+    user.pending_totp_secret = None
+    user.pending_totp_expires_at = None
+
+
+@router.post("/register", response_model=UserResponse, status_code=201)
+@limiter.limit("10/minute")
+def register(request: Request, payload: UserRegister, db: DBSession):
+    user = User(
+        name=payload.name,
+        email=payload.email,
+        hashed_password=hash_password(payload.password),
+        height_cm=payload.height_cm,
+        birth_date=payload.birth_date,
+    )
     try:
-        if db.query(User).filter(User.email == payload.email).first():
-            logger.warning({"event": "register_conflict", "email": payload.email})
-            raise HTTPException(
-                status_code=status.HTTP_409_CONFLICT,
-                detail="email já cadastrado",
-            )
-
-        user = User(
-            name=payload.name,
-            email=payload.email,
-            hashed_password=hash_password(payload.password),
-            height_cm=payload.height_cm,
-            birth_date=payload.birth_date,
-        )
         db.add(user)
         db.commit()
-        db.refresh(user)
-
-        logger.info({"event": "user_registered", "user_id": user.id, "email": user.email})
-        return user
-
-    except HTTPException:
-        raise
-    except Exception as exc:
+    except IntegrityError:
         db.rollback()
-        logger.error({"event": "register_error", "error": str(exc)})
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail="erro ao registrar usuário",
-        )
+        raise HTTPException(409, "email já cadastrado") from None
+    logger.info({"event": "user_registered", "user_id": user.id})
+    return user
 
 
-# AUTENTICA USUARIO — define cookie HttpOnly com JWT curto + refresh token (M-5a)
-# limitado a 10 tentativas por minuto por IP (C-4)
-# decorator aplicado direto na rota — uma função aninhada redecorada a cada request
-# acumulava um registro de limite novo por chamada e inflava a contagem real
-@router.post("/login", status_code=status.HTTP_200_OK)
+@router.post("/login")
 @limiter.limit("10/minute")
-def login(
-    request: Request,
-    response: Response,
-    payload: UserLogin,
-    db: Annotated[Session, Depends(get_db)],
-):
-    try:
-        user = db.query(User).filter(User.email == payload.email).first()
+def login(request: Request, response: Response, payload: UserLogin, db: DBSession):
+    user = db.query(User).filter_by(email=payload.email).with_for_update().one_or_none()
+    if not user or not verify_password(payload.password, user.hashed_password):
+        logger.warning({"event": "login_failed"})
+        raise HTTPException(401, "email ou senha incorretos")
+    if not user.is_active:
+        raise HTTPException(403, "usuário inativo")
+    if user.is_totp_enabled:
+        if not payload.totp_code:
+            raise HTTPException(403, "totp_required")
+        if not _totp_valid(user.totp_secret, payload.totp_code):
+            raise HTTPException(401, "código 2FA incorreto")
+    _issue_session(db, user, response)
+    logger.info({"event": "login_success", "user_id": user.id})
+    return {"message": "autenticado"}
 
-        if not user or not verify_password(payload.password, user.hashed_password):
-            logger.warning({"event": "login_failed", "email": payload.email})
-            raise HTTPException(
-                status_code=status.HTTP_401_UNAUTHORIZED,
-                detail="email ou senha incorretos",
-            )
 
-        if not user.is_active:
-            logger.warning({"event": "login_inactive", "user_id": user.id})
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail="usuário inativo",
-            )
-
-        # 2fa totp verification se ativado
-        if user.is_totp_enabled:
-            if not payload.totp_code:
-                logger.info({"event": "login_totp_required", "user_id": user.id})
-                raise HTTPException(
-                    status_code=status.HTTP_403_FORBIDDEN,
-                    detail="totp_required",
-                )
-            import pyotp
-            totp = pyotp.TOTP(user.totp_secret or "")
-            if not totp.verify(payload.totp_code, valid_window=1):
-                logger.warning({"event": "login_totp_invalid", "user_id": user.id})
-                raise HTTPException(
-                    status_code=status.HTTP_401_UNAUTHORIZED,
-                    detail="codigo 2fa incorreto",
-                )
-
-        # M-5a: access token curto (15 min) + refresh token (7 dias)
-        access_token = create_short_access_token(user.email)
-        refresh_tok = generate_refresh_token()
-        family = generate_family_id()
-
-        rt = RefreshToken(
-            user_id=user.id,
-            token=refresh_tok,
-            family_id=family,
-            ip_address=request.client.host if request.client else None,
-            user_agent=request.headers.get("user-agent"),
-            expires_at=datetime.now(timezone.utc) + timedelta(days=REFRESH_TOKEN_EXPIRE_DAYS),
-        )
-        db.add(rt)
+@router.post("/refresh")
+@limiter.limit("60/minute")
+def refresh_access_token(request: Request, response: Response, db: DBSession):
+    raw = request.cookies.get("ss_refresh_token")
+    if not raw:
+        return _invalid_session()
+    digest = _digest(raw)
+    user = _locked_user_for_refresh(db, digest)
+    if not user:
+        return _invalid_session()
+    token = db.query(RefreshToken).filter_by(token=digest).populate_existing().one_or_none()
+    if not token or _utc(token.expires_at) <= datetime.now(timezone.utc):
+        return _invalid_session()
+    if token.revoked or not user.is_active:
+        _revoke_family(db, token.family_id)
         db.commit()
+        logger.warning({"event": "refresh_family_revoked", "user_id": user.id})
+        return _invalid_session()
 
-        _set_auth_cookies(response, access_token, expire_minutes=15)
-        _set_refresh_cookie(response, refresh_tok)
-
-        logger.info({"event": "login_success", "user_id": user.id})
-        return {"message": "autenticado"}
-
-    except HTTPException:
-        raise
-    except Exception as exc:
-        db.rollback()
-        logger.error({"event": "login_error", "error": str(exc)})
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail="erro ao autenticar",
-        )
+    token.revoked = True
+    _issue_session(db, user, response, token.family_id)
+    logger.info({"event": "token_refreshed", "user_id": user.id})
+    return {"message": "token renovado"}
 
 
-# M-5a: RENOVA O ACCESS TOKEN A PARTIR DO REFRESH TOKEN (rotation)
-@router.post("/refresh", status_code=status.HTTP_200_OK)
-def refresh_access_token(
-    request: Request,
-    response: Response,
-    db: Annotated[Session, Depends(get_db)],
-):
-    """
-    M-5a: Troca o refresh token por um novo par (access + refresh).
-
-    Implementa refresh token rotation:
-    - O refresh token atual é invalidado
-    - Um novo refresh token é emitido
-    - Se o token já foi usado antes (reuso detectado), toda a família é revogada
-    """
-    refresh_tok = request.cookies.get(_COOKIE_REFRESH)
-    if not refresh_tok:
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="refresh token ausente",
-        )
-
+@router.post("/logout")
+def logout(request: Request, response: Response, db: DBSession):
+    raw = request.cookies.get("ss_refresh_token")
+    access = _extract_token(request)
+    payload = (decode_access_token(access) if access else None) or {}
     try:
-        now = datetime.now(timezone.utc)
-
-        rt = (
-            db.query(RefreshToken)
-            .filter(RefreshToken.token == refresh_tok)
-            .first()
-        )
-
-        if not rt:
-            # Token não encontrado — pode ter sido reutilizado → revogar família toda
-            # Tentamos encontrar pela família para revogar (se possível)
-            logger.warning({"event": "refresh_token_not_found", "action": "possible_reuse"})
-            _clear_auth_cookies(response)
-            raise HTTPException(
-                status_code=status.HTTP_401_UNAUTHORIZED,
-                detail="refresh token inválido",
-            )
-
-        # token expirado
-        if rt.expires_at.replace(tzinfo=timezone.utc) < now:
-            db.delete(rt)
-            db.commit()
-            _clear_auth_cookies(response)
-            raise HTTPException(
-                status_code=status.HTTP_401_UNAUTHORIZED,
-                detail="refresh token expirado — faça login novamente",
-            )
-
-        # token revogado manualmente
-        if rt.revoked:
-            # revogar toda a família (ataque detectado)
-            db.query(RefreshToken).filter(
-                RefreshToken.family_id == rt.family_id
-            ).delete()
-            db.commit()
-            _clear_auth_cookies(response)
-            logger.warning({
-                "event": "refresh_token_reuse_detected",
-                "family_id": rt.family_id,
-                "user_id": rt.user_id,
-            })
-            raise HTTPException(
-                status_code=status.HTTP_401_UNAUTHORIZED,
-                detail="sessão inválida — faça login novamente",
-            )
-
-        user = db.query(User).filter(User.id == rt.user_id).first()
-        if not user or not user.is_active:
-            db.delete(rt)
-            db.commit()
-            _clear_auth_cookies(response)
-            raise HTTPException(
-                status_code=status.HTTP_401_UNAUTHORIZED,
-                detail="usuário inativo",
-            )
-
-        # rotation: remove token antigo e cria novo
-        db.delete(rt)
-
-        new_refresh = generate_refresh_token()
-        new_rt = RefreshToken(
-            user_id=user.id,
-            token=new_refresh,
-            family_id=rt.family_id,  # mantém a família
-            ip_address=request.client.host if request.client else None,
-            user_agent=request.headers.get("user-agent"),
-            expires_at=now + timedelta(days=REFRESH_TOKEN_EXPIRE_DAYS),
-        )
-        db.add(new_rt)
+        if raw:
+            digest = _digest(raw)
+            if _locked_user_for_refresh(db, digest):
+                token = db.query(RefreshToken).filter_by(token=digest).one_or_none()
+                if token:
+                    _revoke_family(db, token.family_id)
+        elif payload.get("sub"):
+            user = db.query(User).filter_by(email=payload["sub"]).with_for_update().one_or_none()
+            if user and payload.get("sid"):
+                _revoke_family(db, payload["sid"])
+            elif user and not user.session_version:
+                # o cookie legado não chegava à saída e o jwt antigo não identifica a família
+                _revoke_everywhere(db, user)
         db.commit()
-
-        new_access = create_short_access_token(user.email)
-        _set_auth_cookies(response, new_access, expire_minutes=15)
-        _set_refresh_cookie(response, new_refresh)
-
-        logger.info({"event": "token_refreshed", "user_id": user.id})
-        return {"message": "token renovado"}
-
-    except HTTPException:
-        raise
-    except Exception as exc:
+    except SQLAlchemyError:
         db.rollback()
-        logger.error({"event": "refresh_error", "error": str(exc)})
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail="erro ao renovar token",
-        )
-
-
-# ENCERRA SESSAO — remove cookies e revoga refresh token ativo
-@router.post("/logout", status_code=status.HTTP_200_OK)
-def logout(
-    request: Request,
-    response: Response,
-    db: Annotated[Session, Depends(get_db)],
-):
-    refresh_tok = request.cookies.get(_COOKIE_REFRESH)
-    if refresh_tok:
-        try:
-            rt = db.query(RefreshToken).filter(RefreshToken.token == refresh_tok).first()
-            if rt:
-                db.delete(rt)
-                db.commit()
-        except Exception:
-            pass  # logout não deve falhar por erro de DB
+        logger.error({"event": "logout_revocation_failed"})
+        raise HTTPException(503, "não foi possível encerrar a sessão, tente novamente") from None
 
     _clear_auth_cookies(response)
     logger.info({"event": "logout"})
     return {"message": "sessão encerrada"}
 
 
-# RETORNA DADOS DO USUARIO AUTENTICADO
 @router.get("/me", response_model=UserResponse)
 def me(current_user: CurrentUser):
     return current_user
 
 
-# ATUALIZA NOME E DADOS BIOMETRICOS DO PERFIL DO USUARIO AUTENTICADO
 @router.patch("/profile", response_model=UserResponse)
-def update_profile(
-    payload: UserProfileUpdate,
-    current_user: CurrentUser,
-    db: Annotated[Session, Depends(get_db)],
-):
-    # só os campos presentes no corpo mudam; nome não pode ser apagado
-    changes = payload.model_dump(include=payload.model_fields_set)
+def update_profile(payload: UserProfileUpdate, current_user: CurrentUser, db: DBSession):
+    changes = payload.model_dump(exclude_unset=True)
     if "name" in changes and changes["name"] is None:
-        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="nome não pode ser vazio")
-
-    try:
-        changed_fields = []
-        for field, value in changes.items():
-            if getattr(current_user, field) != value:
-                setattr(current_user, field, value)
-                changed_fields.append(field)
-
-        if changed_fields:
-            db.commit()
-            db.refresh(current_user)
-
-        # registra quais campos mudaram, nunca os valores: são dados pessoais de saúde
-        logger.info({"event": "profile_updated", "user_id": current_user.id, "fields": changed_fields})
-        return current_user
-    except Exception as exc:
-        db.rollback()
-        logger.error({"event": "profile_update_error", "user_id": current_user.id, "error": str(exc)})
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail="erro ao atualizar perfil",
-        )
-
-
-# INICIA CONFIGURACAO DE AUTENTICACAO EM DUAS ETAPAS (TOTP)
-@router.post("/2fa/setup", response_model=User2FASetupResponse)
-def setup_2fa(
-    current_user: CurrentUser,
-    db: Annotated[Session, Depends(get_db)],
-):
-    try:
-        import pyotp
-        secret = pyotp.random_base32()
-        current_user.totp_secret = secret
+        raise HTTPException(422, "nome não pode ser vazio")
+    changed_fields = []
+    for field, value in changes.items():
+        if getattr(current_user, field) != value:
+            setattr(current_user, field, value)
+            changed_fields.append(field)
+    if changed_fields:
         db.commit()
-
-        otpauth_url = pyotp.totp.TOTP(secret).provisioning_uri(
-            name=current_user.email,
-            issuer_name="SistemaSaude",
-        )
-
-        logger.info(json.dumps({"event": "2fa_setup_initiated", "user_id": current_user.id}))
-        return User2FASetupResponse(secret=secret, otpauth_url=otpauth_url)
-    except Exception as exc:
-        db.rollback()
-        logger.error(json.dumps({"event": "2fa_setup_error", "user_id": current_user.id, "error": str(exc)}))
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail="erro ao iniciar configuracao 2fa",
-        )
+        logger.info({"event": "profile_updated", "user_id": current_user.id, "fields": changed_fields})
+    return current_user
 
 
-# CONFIRMA CODIGO TOTP E ATIVA O 2FA
+@router.post("/2fa/setup", response_model=User2FASetupResponse)
+@limiter.limit("5/minute")
+def setup_2fa(request: Request, payload: Reauthentication, current_user: CurrentUser, db: DBSession):
+    user = _locked_current(db, current_user)
+    _reauthenticate(user, payload)
+    secret = pyotp.random_base32()
+    user.pending_totp_secret = encrypt_totp_secret(secret)
+    user.pending_totp_expires_at = datetime.now(timezone.utc) + timedelta(minutes=10)
+    db.commit()
+    logger.info({"event": "2fa_setup_initiated", "user_id": user.id})
+    return User2FASetupResponse(
+        secret=secret,
+        otpauth_url=pyotp.TOTP(secret).provisioning_uri(name=user.email, issuer_name="SistemaSaude"),
+    )
+
+
+@router.post("/2fa/cancel", status_code=204)
+def cancel_2fa_setup(current_user: CurrentUser, db: DBSession):
+    _clear_pending(_locked_current(db, current_user))
+    db.commit()
+
+
 @router.post("/2fa/verify", response_model=User2FAStatusResponse)
+@limiter.limit("10/minute")
 def verify_and_enable_2fa(
-    payload: User2FAVerifyRequest,
-    current_user: CurrentUser,
-    db: Annotated[Session, Depends(get_db)],
+    request: Request, response: Response, payload: User2FAVerifyRequest, current_user: CurrentUser, db: DBSession
 ):
-    if not current_user.totp_secret:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="configuracao 2fa nao iniciada",
-        )
-
-    import pyotp
-    totp = pyotp.TOTP(current_user.totp_secret)
-    if not totp.verify(payload.code, valid_window=1):
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="codigo 2fa incorreto",
-        )
-
-    current_user.is_totp_enabled = True
-    db.commit()
-
-    logger.info(json.dumps({"event": "2fa_enabled", "user_id": current_user.id}))
-    return User2FAStatusResponse(is_totp_enabled=True)
+    user = _locked_current(db, current_user)
+    if not user.pending_totp_expires_at or _utc(user.pending_totp_expires_at) <= datetime.now(timezone.utc):
+        _clear_pending(user)
+        db.commit()
+        raise HTTPException(400, "configuração ausente ou expirada, inicie novamente")
+    if not _totp_valid(user.pending_totp_secret, payload.code):
+        raise HTTPException(400, "código 2FA incorreto")
+    user.totp_secret = user.pending_totp_secret
+    user.is_totp_enabled = True
+    _clear_pending(user)
+    code = _replace_recovery_code(user)
+    _revoke_everywhere(db, user)
+    _issue_session(db, user, response)
+    logger.info({"event": "2fa_enabled", "user_id": user.id})
+    return User2FAStatusResponse(is_totp_enabled=True, recovery_code=code)
 
 
-# DESATIVA AUTENTICACAO EM DUAS ETAPAS
 @router.post("/2fa/disable", response_model=User2FAStatusResponse)
+@limiter.limit("5/minute")
 def disable_2fa(
-    payload: User2FAVerifyRequest,
-    current_user: CurrentUser,
-    db: Annotated[Session, Depends(get_db)],
+    request: Request, response: Response, payload: Reauthentication, current_user: CurrentUser, db: DBSession
 ):
-    if not current_user.is_totp_enabled or not current_user.totp_secret:
-        return User2FAStatusResponse(is_totp_enabled=False)
-
-    import pyotp
-    totp = pyotp.TOTP(current_user.totp_secret)
-    if not totp.verify(payload.code, valid_window=1):
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="codigo 2fa incorreto para desativacao",
-        )
-
-    current_user.is_totp_enabled = False
-    current_user.totp_secret = None
-    db.commit()
-
-    logger.info(json.dumps({"event": "2fa_disabled", "user_id": current_user.id}))
+    user = _locked_current(db, current_user)
+    _reauthenticate(user, payload)
+    _clear_pending(user)
+    user.is_totp_enabled = False
+    user.totp_secret = None
+    user.recovery_code_hash = None
+    _revoke_everywhere(db, user)
+    _issue_session(db, user, response)
+    logger.info({"event": "2fa_disabled", "user_id": user.id})
     return User2FAStatusResponse(is_totp_enabled=False)
 
+
+@router.post("/recovery/code", response_model=RecoveryResponse)
+@limiter.limit("5/minute")
+def create_recovery_code(request: Request, payload: Reauthentication, current_user: CurrentUser, db: DBSession):
+    user = _locked_current(db, current_user)
+    _reauthenticate(user, payload)
+    code = _replace_recovery_code(user)
+    db.commit()
+    logger.info({"event": "recovery_code_replaced", "user_id": user.id})
+    return RecoveryResponse(recovery_code=code)
+
+
+@router.post("/recovery/reset")
+@limiter.limit("5/minute")
+def reset_password(request: Request, response: Response, payload: RecoveryRequest, db: DBSession):
+    user = db.query(User).filter_by(email=payload.email).with_for_update().one_or_none()
+    if not user or not user.is_active or not user.recovery_code_hash or not secrets.compare_digest(
+        user.recovery_code_hash, _digest(payload.recovery_code)
+    ):
+        raise HTTPException(400, "e-mail ou código de recuperação inválido")
+    user.hashed_password = hash_password(payload.new_password)
+    user.recovery_code_hash = None
+    user.totp_secret = None
+    user.is_totp_enabled = False
+    _clear_pending(user)
+    _revoke_everywhere(db, user)
+    db.query(DoctorShareToken).filter_by(user_id=user.id, is_active=True).update({"is_active": False})
+    db.commit()
+    _clear_auth_cookies(response)
+    logger.info({"event": "account_recovered", "user_id": user.id})
+    return {"message": "senha atualizada e sessões encerradas"}

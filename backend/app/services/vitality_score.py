@@ -5,6 +5,7 @@ from typing import Any
 
 from sqlalchemy.orm import Session
 
+from app.services.biomarker_catalog import measured_at
 from app.db.models import (
     BiomarkerResult,
     ClinicalTest,
@@ -18,7 +19,7 @@ from app.db.models import (
 logger = logging.getLogger("audit.score")
 
 # muda sempre que pesos ou regras mudarem, para o histórico ser auditável
-ALGO_VERSION = "1.0"
+ALGO_VERSION = "2.0"
 
 # pesos base dos pilares, somando 100
 PILLARS: list[tuple[str, str, int]] = [
@@ -90,23 +91,22 @@ def load_score_data(db: Session, user_id: int, start: date, end: date) -> ScoreD
         .all()
     )
     # só exames confirmados pelo usuário entram no índice
-    exams = (
-        db.query(ClinicalTest.recorded_at)
-        .filter(
-            ClinicalTest.user_id == user_id,
-            ClinicalTest.is_validated.is_(True),
-            ClinicalTest.recorded_at <= end_dt,
-        )
-        .all()
-    )
     results = (
         db.query(BiomarkerResult.analyte_code, BiomarkerResult.raw_name, BiomarkerResult.measured_at, BiomarkerResult.status)
         .join(ClinicalTest, ClinicalTest.id == BiomarkerResult.clinical_test_id)
         .filter(
             BiomarkerResult.user_id == user_id,
+            ClinicalTest.user_id == user_id,
             ClinicalTest.is_validated.is_(True),
             BiomarkerResult.measured_at <= end_dt,
         )
+        .order_by(BiomarkerResult.measured_at, ClinicalTest.recorded_at, ClinicalTest.id, BiomarkerResult.id)
+        .all()
+    )
+    # Laudos exclusivamente textuais não geram linhas numéricas no painel.
+    non_numeric = (
+        db.query(ClinicalTest)
+        .filter(ClinicalTest.user_id == user_id, ClinicalTest.is_validated.is_(True), ~ClinicalTest.results.any())
         .all()
     )
     meals = (
@@ -123,7 +123,7 @@ def load_score_data(db: Session, user_id: int, start: date, end: date) -> ScoreD
     return ScoreData(
         habits={h.date: h for h in habits},
         session_dates=[row[0] for row in sessions],
-        exam_dates=[_as_date(row[0]) for row in exams],
+        exam_dates=[_as_date(row[2]) for row in results] + [_as_date(measured_at(test)) for test in non_numeric],
         results=[(code or f"raw:{name}", _as_date(measured), status) for code, name, measured, status in results],
         goal=db.query(NutritionGoal).filter(NutritionGoal.user_id == user_id).first(),
         meal_totals=meal_totals,
@@ -240,14 +240,6 @@ def _exams(data: ScoreData, day: date) -> dict[str, Any]:
     if not exam_dates:
         return _no_data("Nenhum exame validado.", "Envie e valide um laudo para ativar este pilar.")
 
-    days_since = (day - max(exam_dates)).days
-    if days_since <= EXAM_FRESH_DAYS:
-        recency = 100.0
-    elif days_since >= EXAM_STALE_DAYS:
-        recency = 0.0
-    else:
-        recency = (EXAM_STALE_DAYS - days_since) / (EXAM_STALE_DAYS - EXAM_FRESH_DAYS) * 100
-
     # último resultado de cada analito até a data de referência
     latest: dict[str, tuple[date, str | None]] = {}
     for key, measured, status in data.results:
@@ -259,24 +251,27 @@ def _exams(data: ScoreData, day: date) -> dict[str, Any]:
     classified = [status for _, status in latest.values() if status in ("normal", "alto", "baixo")]
     in_range = sum(1 for status in classified if status == "normal")
 
-    if classified:
-        in_range_pct = in_range / len(classified) * 100
-        score = recency * 0.5 + in_range_pct * 0.5
-        summary = (
-            f"Último exame há {days_since} dias; {in_range} de {len(classified)} analitos na faixa."
-        )
-    else:
-        # sem analitos classificados, vale só a recência
-        score = recency
-        summary = f"Último exame há {days_since} dias; sem analitos classificados."
+    unknown = len(latest) - len(classified)
+    if not classified:
+        return _no_data("Sem classificação para os resultados confirmados.",
+                        "Confira unidades e referências do laudo com seu profissional de saúde.")
+    # A recência considera somente exames que contribuem com uma classificação.
+    days_since = (day - max(d for d, status in latest.values() if status in ("normal", "alto", "baixo"))).days
+    recency = max(0.0, min(1.0, (EXAM_STALE_DAYS - days_since) / (EXAM_STALE_DAYS - EXAM_FRESH_DAYS)))
+    score = (recency + in_range / len(classified)) * 50
+    summary = f"Último resultado classificado há {days_since} dias. {in_range} de {len(classified)} na faixa."
+    if unknown:
+        summary += f" Sem classificação para {unknown} de {len(latest)} analitos."
 
     out_of_range = len(classified) - in_range
     if days_since > EXAM_FRESH_DAYS:
         tip = "Seu último exame tem mais de 6 meses. Um novo laudo recupera a parte de recência."
     elif out_of_range:
         tip = f"{out_of_range} {'analito está' if out_of_range == 1 else 'analitos estão'} fora da faixa. Vale levar ao seu médico."
+    elif unknown:
+        tip = "A nota considera apenas os resultados classificados."
     else:
-        tip = "Exames recentes e dentro da faixa."
+        tip = "Resultados classificados dentro da faixa."
 
     return {
         "score": score,
@@ -287,6 +282,7 @@ def _exams(data: ScoreData, day: date) -> dict[str, Any]:
             "days_since_last_exam": days_since,
             "analytes_classified": len(classified),
             "analytes_in_range": in_range,
+            **({"analytes_unclassified": unknown} if unknown else {}),
         },
     }
 
@@ -321,7 +317,10 @@ def _nutrition(data: ScoreData, day: date) -> dict[str, Any]:
             f"Calorias na meta em {kcal_days} e proteína em {protein_days} de {len(logged)} dias registrados."
         ),
         "tip": tip,
-        "inputs": {"days_logged": len(logged), "kcal_days_on_target": kcal_days, "protein_days_on_target": protein_days},
+        "inputs": {
+            "days_logged": len(logged), "kcal_days_on_target": kcal_days, "protein_days_on_target": protein_days,
+            "kcal_target": kcal_target, "protein_target_g": protein_target,
+        },
     }
 
 
@@ -406,6 +405,9 @@ def compute_for_day(data: ScoreData, day: date) -> dict[str, Any]:
 def compute_and_store(db: Session, user_id: int, day: date) -> dict[str, Any]:
     data = load_score_data(db, user_id, day, day)
     result = compute_for_day(data, day)
+    # Consultar outra data é uma simulação. Não substitui as medições observadas.
+    if day != date.today():
+        return result
 
     try:
         snapshot = (
@@ -428,7 +430,7 @@ def compute_and_store(db: Session, user_id: int, day: date) -> dict[str, Any]:
     except Exception as exc:
         # falha ao gravar o snapshot não impede a resposta ao usuário
         db.rollback()
-        logger.error({"event": "score_snapshot_error", "user_id": user_id, "date": str(day), "error": str(exc)})
+        logger.error({"event": "score_snapshot_error", "user_id": user_id, "date": str(day), "error": type(exc).__name__})
 
     return result
 
@@ -437,4 +439,19 @@ def compute_and_store(db: Session, user_id: int, day: date) -> dict[str, Any]:
 def compute_history(db: Session, user_id: int, end: date, days: int) -> list[dict[str, Any]]:
     start = end - timedelta(days=days - 1)
     data = load_score_data(db, user_id, start, end)
-    return [compute_for_day(data, start + timedelta(days=offset)) for offset in range(days)]
+    saved = {
+        row.date: row
+        for row in db.query(HealthScoreSnapshot).filter(
+            HealthScoreSnapshot.user_id == user_id, HealthScoreSnapshot.date.between(start, end),
+            HealthScoreSnapshot.date < date.today(), HealthScoreSnapshot.algo_version == ALGO_VERSION,
+        )
+    }
+    points = []
+    for offset in range(days):
+        day = start + timedelta(days=offset)
+        if day in saved:
+            row = saved[day]
+            points.append({"date": day, "score": row.score, "coverage": row.coverage, "observed": True})
+        else:
+            points.append(compute_for_day(data, day))
+    return points

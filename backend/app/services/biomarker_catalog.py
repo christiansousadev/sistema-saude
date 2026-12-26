@@ -1,4 +1,6 @@
 import logging
+import math
+from datetime import date, datetime, time, timezone
 import re
 import unicodedata
 from dataclasses import dataclass, field
@@ -109,38 +111,54 @@ def normalize_name(name: str) -> str:
     return re.sub(r"[^a-z0-9]+", " ", stripped).strip()
 
 
-# CONVERTE VALOR DE MARCADOR PARA FLOAT, ACEITANDO VIRGULA E SINAIS DE COMPARACAO
+# ACEITA APENAS VALORES EXATOS NAS SERIES NUMERICAS
 def parse_numeric(value: Any) -> float | None:
-    if value is None or isinstance(value, bool):
+    if isinstance(value, bool) or not isinstance(value, (int, float, str)):
         return None
-    if isinstance(value, (int, float)):
-        return float(value)
-    if isinstance(value, str):
-        cleaned = value.strip().replace(",", ".").lstrip("<>~=≤≥").strip()
+    try:
+        number = float(str(value).strip().replace(",", "."))
+    except (ValueError, OverflowError):
+        return None
+    return number if math.isfinite(number) else None
+
+
+def unit_key(unit: str | None) -> str:
+    # a caixa de prefixos como m e M pode alterar a ordem de grandeza
+    normalized = unicodedata.normalize("NFKC", unit or "").strip()
+    return re.sub(r"\s+", "", normalized).replace("dl", "dL").replace("ml", "mL")
+
+
+def measured_at(test: ClinicalTest) -> datetime:
+    data = test.extracted_data
+    if isinstance(data, dict) and data.get("exam_date"):
         try:
-            return float(cleaned)
-        except ValueError:
-            return None
-    return None
+            return datetime.combine(date.fromisoformat(data["exam_date"]), time(12), tzinfo=timezone.utc)
+        except (TypeError, ValueError):
+            pass
+    stamp = test.recorded_at
+    return stamp.astimezone(timezone.utc) if stamp.tzinfo else stamp.replace(tzinfo=timezone.utc)
 
 
 # PARSEIA A FAIXA DE REFERENCIA TEXTUAL DO LAUDO EM MINIMO E MAXIMO
 def parse_reference_range(text: str | None) -> tuple[float | None, float | None]:
     if not text or not isinstance(text, str):
         return None, None
+    # faixas compostas por sexo, idade ou perfil exigem revisão
+    if re.search(r"\b(?:h|m|f|masculino|feminino|homens|mulheres)\s*:", text, re.I):
+        return None, None
     # ponto só é separador de milhar quando seguido de exatamente três dígitos
     clean = re.sub(r"\.(?=\d{3}(\D|$))", "", text).replace(",", ".")
     number = r"(\d+(?:\.\d+)?)"
 
-    match = re.search(rf"{number}\s*(?:[-–]|a)\s*{number}", clean)
-    if match:
+    match = re.fullmatch(rf"{number}\s*(?:[-–]|a)\s*{number}", clean.strip())
+    if match and float(match.group(1)) <= float(match.group(2)):
         return float(match.group(1)), float(match.group(2))
 
-    match = re.search(rf"(?:[<≤]=?|até)\s*{number}", clean, re.IGNORECASE)
+    match = re.fullmatch(rf"(?:[<≤]=?|até)\s*{number}", clean.strip(), re.IGNORECASE)
     if match:
         return None, float(match.group(1))
 
-    match = re.search(rf"(?:[>≥]=?|acima de)\s*{number}", clean, re.IGNORECASE)
+    match = re.fullmatch(rf"(?:[>≥]=?|acima de)\s*{number}", clean.strip(), re.IGNORECASE)
     if match:
         return float(match.group(1)), None
 
@@ -308,99 +326,138 @@ def _markers_of(test: ClinicalTest) -> list[dict[str, Any]]:
     return [m for m in markers if isinstance(m, dict)]
 
 
-# REGRAVA OS RESULTADOS NORMALIZADOS DE UM EXAME A PARTIR DO JSON BRUTO
+NORMALIZATION_VERSION = 2
+
+
+# RESOLVE A ORIGEM DA CLASSIFICACAO SEM CONVERTER UNIDADES
+def interpret_marker(marker: dict, index: CatalogIndex = STATIC_INDEX, sex: str | None = None) -> dict:
+    name = marker.get("name")
+    code = index.resolve(name)
+    entry = index.get(code)
+    unit = str(marker.get("unit") or "").strip()
+    raw_ref = marker.get("reference_range")
+    ref = raw_ref.strip() if isinstance(raw_ref, str) and raw_ref.strip() else None
+    value = parse_numeric(marker.get("value"))
+    compatible = bool(entry and unit and unit_key(unit) == unit_key(entry.unit))
+    lower, upper = parse_reference_range(ref)
+    source = "range"
+    if not ref and compatible:
+        lower, upper = entry.reference_for(sex)
+        source = "catalog"
+
+    status = marker.get("status")
+    if status in ("normal", "alto", "baixo") and marker.get("classification_source") in (None, "report"):
+        source = "report"
+    elif value is None or (lower is None and upper is None):
+        status, source = None, "unknown"
+    else:
+        status = status_from_range(value, lower, upper)
+        if ref and ref.startswith("<") and "=" not in ref and value == upper:
+            status = "alto"
+        if ref and ref.startswith(">") and "=" not in ref and value == lower:
+            status = "baixo"
+
+    return {
+        **marker, "analyte_code": code, "unit": unit, "status": status,
+        "ref_min": lower, "ref_max": upper, "classification_source": source,
+    }
+
+
+# REGRAVA DADOS DERIVADOS NA MESMA TRANSACAO DA REVISAO
 def sync_results_for_test(
     db: Session,
     test: ClinicalTest,
     index: CatalogIndex,
     sex: str | None = None,
 ) -> int:
-    # remoção via orm mantém o identity map coerente quando o banco reaproveita ids
-    for existing in list(test.results):
-        db.delete(existing)
+    test.results.clear()
     db.flush()
-
-    count = 0
-    for marker in _markers_of(test):
-        raw_name = marker.get("name")
-        value = parse_numeric(marker.get("value"))
-        if not raw_name or not isinstance(raw_name, str) or value is None:
-            continue
-
-        code = index.resolve(raw_name)
-        entry = index.get(code)
-        reference_text = marker.get("reference_range")
-        reference_text = reference_text if isinstance(reference_text, str) and reference_text.strip() else None
-
-        # a faixa impressa no laudo tem prioridade sobre a do catálogo
-        ref_min, ref_max = parse_reference_range(reference_text)
-        if ref_min is None and ref_max is None and entry:
-            ref_min, ref_max = entry.reference_for(sex)
-
-        status = marker.get("status")
-        if status not in ("normal", "alto", "baixo"):
-            status = status_from_range(value, ref_min, ref_max)
-
-        db.add(BiomarkerResult(
-            user_id=test.user_id,
-            clinical_test_id=test.id,
-            analyte_code=code,
-            raw_name=raw_name.strip()[:150],
-            value=value,
-            unit=str(marker.get("unit") or (entry.unit if entry else "")).strip()[:40],
-            reference_range=reference_text[:120] if reference_text else None,
-            ref_min=ref_min,
-            ref_max=ref_max,
-            status=status,
-            measured_at=test.recorded_at,
-        ))
-        count += 1
-
-    return count
-
-
-# NORMALIZA OS EXAMES DO USUARIO QUE AINDA NAO TEM RESULTADOS GRAVADOS
-def ensure_user_results_synced(db: Session, user_id: int, index: CatalogIndex, sex: str | None = None) -> int:
-    synced_ids = {
-        row[0]
-        for row in db.query(BiomarkerResult.clinical_test_id)
-        .filter(BiomarkerResult.user_id == user_id)
-        .distinct()
-    }
-    pending = [
-        test
-        for test in db.query(ClinicalTest).filter(ClinicalTest.user_id == user_id).all()
-        if test.id not in synced_ids and _markers_of(test)
-    ]
-    if not pending:
+    if not test.is_validated:
         return 0
 
+    when = measured_at(test)
+    for raw in _markers_of(test):
+        name = raw.get("name")
+        value = parse_numeric(raw.get("value"))
+        if not isinstance(name, str) or not name.strip() or value is None:
+            continue
+        item = interpret_marker(raw, index, sex)
+        ref = item.get("reference_range")
+        test.results.append(BiomarkerResult(
+            user_id=test.user_id,
+            analyte_code=item["analyte_code"],
+            raw_name=name.strip()[:150],
+            value=value,
+            unit=item["unit"][:40],
+            reference_range=ref[:120] if isinstance(ref, str) else None,
+            ref_min=item["ref_min"],
+            ref_max=item["ref_max"],
+            status=item["status"],
+            measured_at=when,
+        ))
+    if isinstance(test.extracted_data, dict):
+        test.extracted_data = {
+            **test.extracted_data,
+            "_normalized": {"version": NORMALIZATION_VERSION, "sex": sex, "count": len(test.results)},
+        }
+    return len(test.results)
+
+
+# SINCRONIZA EXAMES ANTIGOS, INCOMPLETOS OU COM REFERENCIAS DESATUALIZADAS
+def ensure_user_results_synced(db: Session, user_id: int, index: CatalogIndex, sex: str | None = None) -> int:
+    from sqlalchemy import func, or_
+
+    count = (
+        db.query(func.count(BiomarkerResult.id))
+        .filter(BiomarkerResult.clinical_test_id == ClinicalTest.id, BiomarkerResult.user_id == user_id)
+        .correlate(ClinicalTest).scalar_subquery()
+    )
+    metadata = ClinicalTest.extracted_data["_normalized"]
+    query = db.query(ClinicalTest).filter(
+        ClinicalTest.user_id == user_id,
+        ClinicalTest.is_validated.is_(True),
+        ClinicalTest.extracted_data.isnot(None),
+        or_(
+            metadata["version"].as_integer().is_distinct_from(NORMALIZATION_VERSION),
+            metadata["sex"].as_string().is_distinct_from(sex),
+            metadata["count"].as_integer().is_distinct_from(count),
+        ),
+    )
     try:
+        pending = query.with_for_update().all()
+        if not pending:
+            return 0
         total = sum(sync_results_for_test(db, test, index, sex) for test in pending)
         db.commit()
-        logger.info({
-            "event": "biomarker_results_backfilled",
-            "user_id": user_id,
-            "tests": len(pending),
-            "results": total,
-        })
+        logger.info({"event": "biomarker_results_backfilled", "user_id": user_id,
+                     "tests": len(pending), "results": total})
         return total
     except Exception as exc:
         db.rollback()
-        logger.error({"event": "biomarker_results_backfill_error", "user_id": user_id, "error": str(exc)})
+        logger.error({"event": "biomarker_results_backfill_error", "user_id": user_id, "error": type(exc).__name__})
         raise
 
 
-# BACKFILL IDEMPOTENTE DE TODOS OS USUARIOS, PARA USO EM SCRIPT OU STARTUP
-def backfill_all(db: Session) -> dict[str, int]:
+# ATUALIZA HISTÓRICOS EM LOTES FORA DO PROCESSO DE INICIALIZAÇÃO
+def backfill_all(db: Session, batch_size: int = 100) -> dict[str, int]:
     from app.db.models import User
 
+    if not 1 <= batch_size <= 1000:
+        raise ValueError("tamanho do lote inválido")
     index = load_index(db)
-    users = db.query(User.id, User.sex).all()
-    total = 0
-    for user_id, sex in users:
-        total += ensure_user_results_synced(db, user_id, index, sex)
-    return {"users": len(users), "results": total}
+    total = processed = cursor = 0
+    while True:
+        users = (db.query(User.id, User.sex).filter(User.id > cursor)
+                 .order_by(User.id).limit(batch_size).all())
+        if not users:
+            break
+        for user_id, sex in users:
+            total += ensure_user_results_synced(db, user_id, index, sex)
+            cursor = user_id
+            processed += 1
+        db.commit()
+        logger.info({"event": "catalog_batch", "count": len(users)})
+    return {"users": processed, "results": total}
 
 
 if __name__ == "__main__":

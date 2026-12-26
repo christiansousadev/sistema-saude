@@ -11,27 +11,43 @@ services:
     volumes:
       - postgres_data:/var/lib/postgresql/data
     ports:
-      - "127.0.0.1:5435:5432"   # expõe para ferramentas locais (DBeaver, psql) — apenas loopback
+      - "127.0.0.1:${DB_PORT:-5435}:5432"   # expõe para ferramentas locais (DBeaver, psql) — apenas loopback
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER} -d ${POSTGRES_DB}"]
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U ${POSTGRES_USER} -d ${POSTGRES_DB}"]
       interval: 10s
       timeout: 5s
-      retries: 5
-      start_period: 10s
+      retries: 12
+      start_period: 90s
     networks:
       - internal
+      - db_tools
 
   # ── api fastapi ───────────────────────────────────────────────────────────────
   backend:
+    image: ${COMPOSE_PROJECT_NAME:-sistema-saude}-api:local
     build:
       context: ./backend
       dockerfile: Dockerfile
     restart: unless-stopped
-    environment:
+    environment: &api-env
       DATABASE_URL: postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB}
       SECRET_KEY: ${SECRET_KEY}
       ALGORITHM: ${ALGORITHM:-HS256}
       ACCESS_TOKEN_EXPIRE_MINUTES: ${ACCESS_TOKEN_EXPIRE_MINUTES:-1440}
+      ENCRYPTION_KEY: ${ENCRYPTION_KEY:-}
+      PREVIOUS_ENCRYPTION_KEYS: '${PREVIOUS_ENCRYPTION_KEYS:-[]}'
+      AI_ALLOWED_ORIGINS: '${AI_ALLOWED_ORIGINS:-[]}'
+      AI_LOCAL_ORIGINS: '${AI_LOCAL_ORIGINS:-[]}'
+      RATE_LIMIT_STORAGE_URI: redis://redis:6379/0
+      DB_POOL_SIZE: ${DB_POOL_SIZE:-5}
+      DB_MAX_OVERFLOW: ${DB_MAX_OVERFLOW:-10}
+      DB_POOL_TIMEOUT: ${DB_POOL_TIMEOUT:-10}
+      DB_POOL_RECYCLE: ${DB_POOL_RECYCLE:-1800}
+      MAX_REQUEST_BYTES: ${MAX_REQUEST_BYTES:-33554432}
+      MAX_IMAGE_PIXELS: ${MAX_IMAGE_PIXELS:-25000000}
+      MAX_PDF_PAGES: ${MAX_PDF_PAGES:-30}
+      MAX_PENDING_JOBS: ${MAX_PENDING_JOBS:-10}
+      JOB_WORKER: ${JOB_WORKER:-true}
       UPLOAD_DIR: /app/uploads
       ALLOWED_ORIGINS: ${ALLOWED_ORIGINS}
       APP_ENV: ${APP_ENV:-development}
@@ -47,19 +63,42 @@ services:
     volumes:
       - uploads_data:/app/uploads
     ports:
-      - "8000:8000"
+      - "127.0.0.1:${API_PORT:-8000}:8000"
     depends_on:
-      db:
+      migrate:
+        condition: service_completed_successfully
+      redis:
         condition: service_healthy
     healthcheck:
-      test: ["CMD", "curl", "-f", "http://localhost:8000/health"]
-      interval: 30s
+      test: ["CMD", "curl", "-f", "http://localhost:8000/ready"]
+      interval: 10s
       timeout: 10s
       retries: 3
       start_period: 20s
     networks:
       - internal
       - external
+
+  migrate:
+    image: ${COMPOSE_PROJECT_NAME:-sistema-saude}-api:local
+    pull_policy: never
+    environment: *api-env
+    command: ["alembic", "upgrade", "head"]
+    depends_on:
+      db:
+        condition: service_healthy
+    networks: [internal]
+
+  redis:
+    image: redis:7.4-alpine
+    restart: unless-stopped
+    command: ["redis-server", "--save", "", "--appendonly", "no", "--maxmemory", "96mb", "--maxmemory-policy", "noeviction"]
+    networks: [internal]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
 
   # ── frontend next.js ──────────────────────────────────────────────────────────
   frontend:
@@ -73,8 +112,14 @@ services:
     restart: unless-stopped
     environment:
       NODE_ENV: production
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-T", "8", "-O", "/dev/null", "http://127.0.0.1:3000/login"]
+      interval: 15s
+      start_period: 45s
+      timeout: 10s
+      retries: 5
     ports:
-      - "3000:3000"
+      - "127.0.0.1:${WEB_PORT:-3000}:3000"
     depends_on:
       backend:
         condition: service_healthy
@@ -92,6 +137,8 @@ volumes:
 
 # ── redes ─────────────────────────────────────────────────────────────────────
 networks:
+  db_tools:
+    driver: bridge
   internal:
     # db e backend comunicam-se nesta rede isolada — sem acesso à internet
     driver: bridge

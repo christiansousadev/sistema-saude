@@ -19,7 +19,6 @@ import {
   TONE_CLASSES,
   formatNumber,
   markerStatusTone,
-  parseRefRange,
   type Polarity,
 } from '@/lib/telemetry'
 import type { BiomarkerTimelineItem } from '@/types'
@@ -76,12 +75,12 @@ function BiomarkerTooltip({
         <span className="metric text-lg font-semibold text-text-1">
           {formatNumber(point.value, 1)} <span className="text-xs font-normal text-text-2">{point.unit}</span>
         </span>
-        {point.status && (
+        {point.status ? (
           <span className={`flex items-center gap-1 text-[11px] font-medium ${tone.text}`}>
             <span className={`h-1.5 w-1.5 rounded-full ${tone.dot}`} aria-hidden="true" />
             {STATUS_LABELS[point.status] ?? point.status}
           </span>
-        )}
+        ) : <span className="text-[11px] text-text-3">Sem classificação</span>}
       </div>
 
       {point.reference && (
@@ -115,7 +114,7 @@ function BiomarkerTooltip({
 export default function BiomarkerEvolutionChart({ specialty = null }: BiomarkerEvolutionChartProps) {
   const [items, setItems] = useState<BiomarkerTimelineItem[]>([])
   const [loading, setLoading] = useState(true)
-  const [selectedName, setSelectedName] = useState<string>('')
+  const [selection, setSelection] = useState(0)
   const [preset, setPreset] = useState<TimePreset>('ALL')
 
   useEffect(() => {
@@ -134,12 +133,12 @@ export default function BiomarkerEvolutionChart({ specialty = null }: BiomarkerE
             res.biomarkers.reduce((prev, curr) =>
               curr.data_points.length > prev.data_points.length ? curr : prev,
             )
-          setSelectedName(preferred.name)
+          setSelection(res.biomarkers.indexOf(preferred))
         } else {
-          setSelectedName('')
+          setSelection(0)
         }
       } catch (error) {
-        console.error('[biomarker-chart] falha ao carregar timeline', { specialty, error })
+        console.error('[biomarker-chart] falha ao carregar timeline')
         if (isMounted) setItems([])
       } finally {
         if (isMounted) setLoading(false)
@@ -152,17 +151,10 @@ export default function BiomarkerEvolutionChart({ specialty = null }: BiomarkerE
     }
   }, [specialty])
 
-  const selected = useMemo(
-    () => items.find((b) => b.name === selectedName) ?? null,
-    [items, selectedName],
-  )
-
-  const bounds = useMemo(() => {
-    if (selected?.ref_min != null || selected?.ref_max != null) {
-      return { min: selected.ref_min ?? undefined, max: selected.ref_max ?? undefined }
-    }
-    return parseRefRange(selected?.reference_range)
-  }, [selected])
+  const selected = items[selection]
+  const bounds = useMemo(() => ({
+    min: selected?.ref_min ?? undefined, max: selected?.ref_max ?? undefined,
+  }), [selected])
 
   const polarity: Polarity = selected?.polarity ?? 'in_range'
 
@@ -181,7 +173,7 @@ export default function BiomarkerEvolutionChart({ specialty = null }: BiomarkerE
         value: dp.value,
         status: dp.status,
         unit: dp.unit || selected.unit,
-        reference: dp.reference_range || selected.reference_range,
+        reference: dp.reference_range,
         deltaPrev: index > 0 ? dp.value - sorted[index - 1].value : null,
         deltaFirst: null,
       }
@@ -232,13 +224,13 @@ export default function BiomarkerEvolutionChart({ specialty = null }: BiomarkerE
           <div className="relative min-w-[200px] flex-1 sm:flex-none">
             <select
               aria-label="Biomarcador"
-              value={selectedName}
-              onChange={(e) => setSelectedName(e.target.value)}
+              value={selection}
+              onChange={(e) => setSelection(Number(e.target.value))}
               className="w-full appearance-none rounded-control border border-border-subtle bg-surface-2 px-3 py-1.5 pr-8 text-sm text-text-1 transition-colors duration-150 hover:border-border-strong"
             >
-              {items.map((b) => (
-                <option key={b.name} value={b.name} className="bg-surface-2 text-text-1">
-                  {b.name} ({b.data_points.length})
+              {items.map((b, index) => (
+                <option key={index} value={index} className="bg-surface-2 text-text-1">
+                  {b.name} · {b.unit || 'Sem unidade'} · {b.data_points.length === 1 ? `Exame #${b.data_points[0].exam_id}` : `${b.data_points.length} resultados`}
                 </option>
               ))}
             </select>
@@ -263,7 +255,7 @@ export default function BiomarkerEvolutionChart({ specialty = null }: BiomarkerE
             <p className="eyebrow">Status</p>
             <p className={`mt-1.5 flex items-center gap-1.5 text-sm font-medium ${latestTone.text}`}>
               <span className={`h-1.5 w-1.5 rounded-full ${latestTone.dot}`} aria-hidden="true" />
-              {selected.latest_status ? STATUS_LABELS[selected.latest_status] ?? selected.latest_status : 'Sem status'}
+              {selected.latest_status ? STATUS_LABELS[selected.latest_status] ?? selected.latest_status : 'Sem classificação'}
             </p>
           </div>
           <div>

@@ -43,7 +43,7 @@ export async function getMeals(date: string): Promise<DailyMeals> {
 }
 
 // REGISTRA UMA REFEICAO
-export async function createMeal(payload: MealInput): Promise<Meal> {
+export async function createMeal(payload: MealInput & { request_id?: string; favorite_name?: string }): Promise<Meal> {
   const { data } = await api.post<Meal>('/nutrition/meals', payload)
   return data
 }

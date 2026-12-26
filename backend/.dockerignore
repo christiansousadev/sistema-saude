@@ -11,3 +11,11 @@ uploads/
 .gitignore
 *.md
 alembic/versions/__pycache__
+
+.venv/
+venv/
+.pytest_cache/
+.coverage*
+*.sqlite*
+*.log
+tests/

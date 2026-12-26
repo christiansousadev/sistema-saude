@@ -21,6 +21,7 @@ const TREND_HEIGHT = 120
 // RENDERIZA A EVOLUCAO DIARIA DO INDICE COMO LINHA SVG, COM LACUNAS NOS DIAS SEM DADO
 function ScoreTrend({ history }: { history: ScoreHistory }) {
   const points = history.points
+  const recorded = new Set(history.recorded_dates)
   const scored = points.filter((p) => p.score != null)
   if (scored.length < 2) {
     return (
@@ -84,6 +85,12 @@ function ScoreTrend({ history }: { history: ScoreHistory }) {
             vectorEffect="non-scaling-stroke"
           />
         ))}
+        {points.map((point, index) => point.score != null && (
+          <circle key={point.date} cx={index * step} cy={y(point.score)} r={recorded.has(point.date) ? 3.5 : 2}
+            stroke="var(--color-accent)" fill={recorded.has(point.date) ? 'var(--color-accent)' : 'var(--color-surface-1)'}>
+            <title>{label(point.date)} · {point.score} pontos · {point.coverage} pilares · {recorded.has(point.date) ? 'Salvo' : 'Recalculado'}</title>
+          </circle>
+        ))}
       </svg>
       <div className="mt-1 flex justify-between text-[11px] text-text-3">
         <span>{label(points[0].date)}</span>
@@ -107,7 +114,7 @@ export default function ScorePage() {
       setHistory(series)
       setError(null)
     } catch (err) {
-      console.error('[score] falha ao carregar índice de vitalidade', err)
+      console.error('[score] falha ao carregar índice de vitalidade')
       setError(extractErrorMessage(err))
     } finally {
       setLoading(false)
@@ -169,7 +176,15 @@ export default function ScorePage() {
         </div>
         <div>
           <p className="eyebrow mb-2">Últimos 30 dias</p>
-          {history && <ScoreTrend history={history} />}
+          {history && (
+            <>
+              <ScoreTrend history={history} />
+              <p className="mt-3 text-xs text-text-3">
+                Pontos cheios usam a meta salva no dia. Pontos vazios são recálculos com a meta atual.
+                Dias sem dados ficam em branco. Versão {history.algo_version}.
+              </p>
+            </>
+          )}
         </div>
       </section>
 
@@ -195,7 +210,7 @@ export default function ScorePage() {
             <dl className="space-y-2.5 text-xs">
               {[
                 ['Sono · 25%', 'Nota cheia entre 7 e 9 horas por noite; a qualidade informada vale 20%.'],
-                ['Exames · 25%', 'Metade pela recência (cheia até 6 meses, zero aos 18) e metade pelos analitos na faixa. Só exames validados.'],
+                ['Exames · 25%', 'Metade pela recência (cheia até 6 meses, zero aos 18) e metade pelos analitos na faixa. Só resultados confirmados e classificados.'],
                 ['Treino · 20%', 'Sessões nos últimos 7 dias sobre a meta de 3 por semana.'],
                 ['Hidratação · 15%', 'Média de água sobre a meta nos dias registrados.'],
                 ['Nutrição · 15%', 'Dias com calorias em ±10% da meta e proteína a partir de 90%.'],

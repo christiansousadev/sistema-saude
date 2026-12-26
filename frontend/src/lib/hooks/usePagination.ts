@@ -7,6 +7,7 @@ interface UsePaginationOptions<T> {
   fetcher: (skip: number, limit: number) => Promise<{ items: T[]; total: number }>
   /** Itens por página (padrão: 20) */
   pageSize?: number
+  resetKey?: string
 }
 
 interface UsePaginationResult<T> {
@@ -36,6 +37,7 @@ interface UsePaginationResult<T> {
 export function usePagination<T>({
   fetcher,
   pageSize = 20,
+  resetKey,
 }: UsePaginationOptions<T>): UsePaginationResult<T> {
   const [items, setItems] = useState<T[]>([])
   const [total, setTotal] = useState(0)
@@ -44,10 +46,12 @@ export function usePagination<T>({
   const [error, setError] = useState<string | null>(null)
   const skipRef = useRef(0)
   const loadingRef = useRef(false)
+  const generation = useRef(0)
 
   const load = useCallback(
     async (skip: number, append: boolean) => {
-      if (loadingRef.current) return
+      if (loadingRef.current && append) return
+      const version = ++generation.current
       loadingRef.current = true
       if (!append) setIsLoading(true)
       else setIsLoadingMore(true)
@@ -55,26 +59,34 @@ export function usePagination<T>({
 
       try {
         const result = await fetcher(skip, pageSize)
+        if (version !== generation.current) return
         setTotal(result.total)
         setItems(prev => append ? [...prev, ...result.items] : result.items)
         skipRef.current = skip + result.items.length
       } catch (err) {
+        if (version !== generation.current) return
         const msg = err instanceof Error ? err.message : 'erro ao carregar'
         setError(msg)
       } finally {
-        if (!append) setIsLoading(false)
-        else setIsLoadingMore(false)
-        loadingRef.current = false
+        if (version === generation.current) {
+          setIsLoading(false)
+          setIsLoadingMore(false)
+          loadingRef.current = false
+        }
       }
     },
     [fetcher, pageSize],
   )
 
-  // carregamento inicial — roda uma vez após a montagem, nunca durante a fase de render
   useEffect(() => {
+    skipRef.current = 0
+    setItems([])
+    setTotal(0)
     void load(0, false)
+    return () => { generation.current += 1 }
+    // mudanças das funções de busca são sinalizadas pela chave do filtro
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [])
+  }, [resetKey])
 
   const loadMore = useCallback(async () => {
     await load(skipRef.current, true)
@@ -93,14 +105,14 @@ export function usePagination<T>({
   )
 
   const removeItem = useCallback((predicate: (item: T) => boolean) => {
+    if (loadingRef.current) return reload()
+    skipRef.current = Math.max(0, skipRef.current - 1)
     setItems(prev => prev.filter(item => !predicate(item)))
     setTotal(prev => Math.max(0, prev - 1))
-  }, [])
+  }, [reload])
 
-  const prependItem = useCallback((item: T) => {
-    setItems(prev => [item, ...prev])
-    setTotal(prev => prev + 1)
-  }, [])
+  // uma inserção retroativa pode pertencer a qualquer página
+  const prependItem = useCallback((_item: T) => reload(), [reload])
 
   const hasMore = items.length < total
 

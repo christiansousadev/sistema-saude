@@ -34,8 +34,10 @@ export interface ApiConfiguration {
   id: number
   user_id: number
   engine_mode: EngineMode
-  api_key: string | null
-  model_name: string
+  provider_id: string | null
+  has_api_key: boolean
+  requires_review: boolean
+  model_name: string | null
   base_url: string | null
   clinical_system_prompt: string | null
   physical_system_prompt: string | null
@@ -78,6 +80,9 @@ export interface PhysicalListResponse {
 // ─── exames clínicos ──────────────────────────────────────────────────────────
 
 export interface ClinicalMarker {
+  source_index?: number | null
+  classification_source?: 'report' | 'range' | 'catalog' | 'unknown' | null
+  analyte_code?: string | null
   name: string
   value: number | string
   unit: string
@@ -86,9 +91,10 @@ export interface ClinicalMarker {
 }
 
 export interface ClinicalExtractedData {
-  engine: EngineMode | 'local_cv'
+  engine: EngineMode | 'local_cv' | 'manual'
+  fallback_reason?: string
   status: string
-  exam_type?: string
+  exam_type?: string | null
   exam_date?: string | null
   markers?: ClinicalMarker[]
   lab_name?: string | null
@@ -96,6 +102,7 @@ export interface ClinicalExtractedData {
 }
 
 export interface ClinicalResponse {
+  revision: number
   id: number
   user_id: number
   recorded_at: string
@@ -161,6 +168,8 @@ export interface ActiveAlert {
 export interface ClinicalSummaryReport {
   total_exams: number
   latest_exam_date: string | null
+  latest_lab_name?: string | null
+  latest_exam_type?: string | null
   latest_markers: EnrichedMarker[]
   active_alerts: ActiveAlert[]
   validated_exams_count: number
@@ -187,6 +196,8 @@ export interface AssistantChatRequest {
 }
 
 export interface AssistantChatResponse {
+  engine: 'llm' | 'local'
+  fallback_reason: string | null
   reply: string
   context_used: Record<string, unknown>
   disclaimer: string
@@ -194,6 +205,8 @@ export interface AssistantChatResponse {
 }
 
 export interface ExecutiveSummaryResponse {
+  engine: 'llm' | 'local'
+  fallback_reason: string | null
   summary_headline: string
   overall_status: 'otimo' | 'estavel' | 'atencao'
   physical_insights: string
@@ -205,6 +218,8 @@ export interface ExecutiveSummaryResponse {
 }
 
 export interface DoctorQuestionsResponse {
+  engine: 'llm' | 'local'
+  fallback_reason: string | null
   questions: string[]
   abnormal_markers_found: string[]
   generated_at: string
@@ -325,11 +340,12 @@ export interface DoctorShareCreate {
   recipient_name?: string | null
   expires_in_hours?: number
   pin?: string | null
+  allow_without_pin?: boolean
 }
 
 export interface DoctorShareResponse {
   id: number
-  token: string
+  token?: string
   recipient_name: string | null
   expires_at: string
   created_at: string
@@ -341,9 +357,6 @@ export interface DoctorShareResponse {
 
 export interface DoctorShareCheckResponse {
   requires_pin: boolean
-  recipient_name: string | null
-  is_valid: boolean
-  expires_at: string
 }
 
 export interface DoctorShareListResponse {
@@ -360,6 +373,7 @@ export interface User2FASetupResponse {
 
 export interface User2FAStatusResponse {
   is_totp_enabled: boolean
+  recovery_code?: string | null
 }
 
 
@@ -668,6 +682,7 @@ export interface VitalityScore {
 }
 
 export interface ScoreHistory {
+  recorded_dates: string[]
   days: number
   points: Array<{ date: string; score: number | null; coverage: number }>
   average: number | null

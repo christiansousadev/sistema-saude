@@ -109,14 +109,14 @@ def _resolve_exercise(db: Session, user_id: int, item, cache: dict[str, Exercise
     return exercise
 
 
-def _load_window(db: Session, user_id: int, weeks: int):
-    start = week_start(date.today()) - timedelta(weeks=weeks - 1)
+def _load_window(db: Session, user_id: int, weeks: int, today: date | None = None):
+    start = week_start(today or date.today()) - timedelta(weeks=weeks - 1)
     sessions = _sessions_query(db, user_id).filter(WorkoutSession.local_date >= start).all()
     measurements = (
         db.query(PhysicalEvolution)
         .filter(
             PhysicalEvolution.user_id == user_id,
-            PhysicalEvolution.recorded_at >= datetime.combine(start, datetime.min.time(), tzinfo=timezone.utc),
+            PhysicalEvolution.recorded_at >= datetime.combine(start - timedelta(days=1), datetime.min.time(), tzinfo=timezone.utc),
         )
         .all()
     )
@@ -268,11 +268,12 @@ def list_sessions(
 def get_summary(
     current_user: CurrentUser,
     db: Annotated[Session, Depends(get_db)],
+    today: date | None = Query(default=None),
     weeks: int = Query(default=8, ge=1, le=52),
 ):
     try:
-        sessions, measurements = _load_window(db, current_user.id, weeks)
-        series = training_analytics.build_weekly_series(sessions, measurements, weeks)
+        sessions, measurements = _load_window(db, current_user.id, weeks, today)
+        series = training_analytics.build_weekly_series(sessions, measurements, weeks, today)
 
         by_group: dict[str, dict[str, float]] = {}
         for session in sessions:
@@ -315,11 +316,12 @@ def get_summary(
 def get_correlation(
     current_user: CurrentUser,
     db: Annotated[Session, Depends(get_db)],
+    today: date | None = Query(default=None),
     weeks: int = Query(default=12, ge=4, le=52),
 ):
     try:
-        sessions, measurements = _load_window(db, current_user.id, weeks)
-        series = training_analytics.build_weekly_series(sessions, measurements, weeks)
+        sessions, measurements = _load_window(db, current_user.id, weeks, today)
+        series = training_analytics.build_weekly_series(sessions, measurements, weeks, today)
         correlation = training_analytics.build_correlation(series)
 
         logger.info({

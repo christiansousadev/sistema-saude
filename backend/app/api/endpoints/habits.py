@@ -6,7 +6,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy.orm import Session
 
 from app.core.deps import CurrentUser
-from app.db.models import DailyHabit
+from app.db.models import DailyHabit, User, WaterEvent
 from app.db.session import get_db
 from app.schemas.habits import (
     DailyHabitResponse,
@@ -65,6 +65,8 @@ def _resolve_date(target_date: date | None) -> date:
 
 
 def _get_or_create_habit(db: Session, user_id: int, target_date: date) -> DailyHabit:
+    # serializa também o primeiro lançamento, quando ainda não existe linha do dia
+    db.query(User.id).filter_by(id=user_id).with_for_update().one()
     habit = (
         db.query(DailyHabit)
         .filter(DailyHabit.user_id == user_id, DailyHabit.date == target_date)
@@ -78,8 +80,7 @@ def _get_or_create_habit(db: Session, user_id: int, target_date: date) -> DailyH
             water_goal_ml=2500,
         )
         db.add(habit)
-        db.commit()
-        db.refresh(habit)
+        db.flush()
     return habit
 
 
@@ -93,7 +94,11 @@ def get_today_habit(
 ):
     try:
         today = _resolve_date(target_date)
-        habit = _get_or_create_habit(db, current_user.id, today)
+        habit = db.query(DailyHabit).filter_by(user_id=current_user.id, date=today).first()
+        if habit is None:
+            now = datetime.now(timezone.utc)
+            habit = DailyHabit(id=0, user_id=current_user.id, date=today, water_ml=0,
+                               water_goal_ml=2500, workout_done=False, created_at=now, updated_at=now)
         return _to_response(habit)
     except HTTPException:
         raise
@@ -115,6 +120,15 @@ def increment_water(
     try:
         target_date = _resolve_date(payload.date)
         habit = _get_or_create_habit(db, current_user.id, target_date)
+        if payload.request_id:
+            key = str(payload.request_id)
+            previous = db.get(WaterEvent, (current_user.id, key))
+            if previous:
+                if (previous.day, previous.amount) != (target_date, payload.increment_ml):
+                    db.rollback()
+                    raise HTTPException(409, "lançamento já usado com outros dados")
+                return _to_response(habit)
+            db.add(WaterEvent(user_id=current_user.id, request_id=key, day=target_date, amount=payload.increment_ml))
         habit.water_ml = min(10000, habit.water_ml + payload.increment_ml)
         db.commit()
         db.refresh(habit)

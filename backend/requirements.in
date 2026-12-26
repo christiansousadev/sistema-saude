@@ -1,0 +1,22 @@
+fastapi>=0.120,<0.136
+uvicorn[standard]==0.32.1
+sqlalchemy==2.0.36
+alembic==1.14.0
+psycopg2-binary==2.9.10
+pydantic-settings==2.6.1
+python-jose[cryptography]>=3.5,<4
+bcrypt==4.2.1
+python-multipart>=0.0.22,<1
+email-validator==2.2.0
+openai>=1.100,<2
+Pillow>=12.2,<13
+pdfplumber>=0.11.9,<0.12
+pytesseract==0.3.13
+slowapi==0.1.9
+python-magic-bin==0.4.14; sys_platform == "win32"
+python-magic==0.4.27; sys_platform != "win32"
+cryptography>=46,<50
+pyotp==2.10.0
+boto3==1.35.76
+redis>=5.2,<7
+httpx==0.28.1

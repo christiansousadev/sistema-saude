@@ -1,0 +1,53 @@
+services:
+  db:
+    ports: !reset []
+    networks: !override [internal]
+  migrate:
+    environment:
+      APP_ENV: production
+      ALLOWED_ORIGINS: '["https://${DOMAIN:?Defina DOMAIN}"]'
+  backend:
+    ports: !reset []
+    environment:
+      APP_ENV: production
+      ALLOWED_ORIGINS: '["https://${DOMAIN:?Defina DOMAIN}"]'
+      FORWARDED_ALLOW_IPS: 172.30.120.2
+    networks:
+      proxy:
+  frontend:
+    networks:
+      public:
+    ports: !reset []
+    build:
+      args:
+        NEXT_PUBLIC_API_URL: https://${DOMAIN:?Defina DOMAIN}/api/v1
+        NEXT_PUBLIC_STORAGE_URL: https://${DOMAIN:?Defina DOMAIN}/uploads
+  caddy:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    environment:
+      DOMAIN: ${DOMAIN:?Defina DOMAIN}
+    ports: ["80:80", "443:443"]
+    volumes:
+      - ./ops/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    depends_on:
+      frontend:
+        condition: service_healthy
+    networks:
+      proxy:
+        ipv4_address: 172.30.120.2
+      public:
+
+volumes:
+  caddy_data:
+  caddy_config:
+
+networks:
+  public:
+  proxy:
+    internal: true
+    ipam:
+      config:
+        - subnet: 172.30.120.0/29

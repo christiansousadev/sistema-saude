@@ -60,12 +60,7 @@ export default function RegisterPage() {
 
   // limite máximo para data de nascimento = hoje
   const maxBirthDate = useMemo(() => toLocalIsoDate(), [])
-  // mínimo: 120 anos atrás
-  const minBirthDate = useMemo(() => {
-    const d = new Date()
-    d.setFullYear(d.getFullYear() - 120)
-    return toLocalIsoDate(d)
-  }, [])
+  const minBirthDate = '1900-01-01'
 
   const set = (key: keyof FormState) => (e: React.ChangeEvent<HTMLInputElement>) => {
     setForm((prev) => ({ ...prev, [key]: e.target.value }))
@@ -76,7 +71,11 @@ export default function RegisterPage() {
     const errs: FieldErrors = {}
 
     if (form.name.trim().length < 2) errs.name = 'Nome deve ter ao menos 2 caracteres'
-    if (form.password.length < 8) errs.password = 'Senha deve ter ao menos 8 caracteres'
+    if (form.password.length < 8 || !/[A-Z]/.test(form.password) || !/[0-9]/.test(form.password)) {
+      errs.password = 'Use ao menos 8 caracteres, uma letra maiúscula e um número.'
+    } else if (new TextEncoder().encode(form.password).length > 72) {
+      errs.password = 'Use uma senha com até 72 bytes.'
+    }
     if (form.password !== form.confirmPassword) errs.confirmPassword = 'As senhas não coincidem'
 
     const h = Number(form.height_cm)
@@ -133,6 +132,7 @@ export default function RegisterPage() {
         <form onSubmit={handleSubmit} className="space-y-4">
           <Input
             label="Nome completo"
+            maxLength={120}
             type="text"
             value={form.name}
             onChange={set('name')}
@@ -158,7 +158,7 @@ export default function RegisterPage() {
             type={showPassword ? 'text' : 'password'}
             value={form.password}
             onChange={set('password')}
-            placeholder="Mínimo 8 caracteres"
+            helpText="Ao menos 8 caracteres, uma letra maiúscula e um número."
             autoComplete="new-password"
             error={fieldErrors.password}
             required

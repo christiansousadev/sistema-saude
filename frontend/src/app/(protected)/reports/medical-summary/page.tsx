@@ -26,7 +26,7 @@ export default function MedicalSummaryPage() {
     getMedicalSummary()
       .then(setReport)
       .catch((err) => {
-        console.error('[medical-summary] falha ao carregar relatório', err)
+        console.error('[medical-summary] falha ao carregar relatório')
         setError(extractErrorMessage(err, 'Erro ao carregar o relatório médico.'))
       })
       .finally(() => setLoading(false))

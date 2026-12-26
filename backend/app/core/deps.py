@@ -1,11 +1,12 @@
 import logging
+from datetime import datetime, timezone
 from typing import Annotated
 
 from fastapi import Depends, HTTPException, Request, status
 from sqlalchemy.orm import Session
 
 from app.core.security import decode_access_token
-from app.db.models import User
+from app.db.models import RefreshToken, User
 from app.db.session import get_db
 
 logger = logging.getLogger("audit.deps")
@@ -51,21 +52,32 @@ def resolve_user_from_token(token: str, db: Session) -> User:
         raise unauthorized
 
     email: str | None = payload.get("sub")
-    if not email:
+    if not isinstance(email, str) or not email or payload.get("scope") is not None:
         logger.warning({"event": "auth_failed", "reason": "missing_sub"})
         raise unauthorized
 
     try:
-        user = db.query(User).filter(User.email == email).first()
-    except Exception as exc:
-        logger.error({"event": "auth_db_error", "error": str(exc)})
+        query = db.query(User).filter(User.email == email, User.session_version == payload.get("sv", 0))
+        family = payload.get("sid")
+        if family:
+            query = query.filter(
+                db.query(RefreshToken.id).filter(
+                    RefreshToken.user_id == User.id,
+                    RefreshToken.family_id == family,
+                    RefreshToken.revoked.is_(False),
+                    RefreshToken.expires_at > datetime.now(timezone.utc),
+                ).exists()
+            )
+        user = query.first()
+    except Exception:
+        logger.error({"event": "auth_db_error"})
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail="erro interno ao validar sessão",
         )
 
     if user is None:
-        logger.warning({"event": "auth_failed", "reason": "user_not_found", "email": email})
+        logger.warning({"event": "auth_failed", "reason": "session_unavailable"})
         raise unauthorized
 
     if not user.is_active:

@@ -8,10 +8,8 @@ import type {
 } from '@/types'
 
 // GERA NOVO LINK TEMPORARIO DE COMPARTILHAMENTO
-export async function generateShareToken(
-  payload: DoctorShareCreate = { expires_in_hours: 48 }
-): Promise<DoctorShareResponse> {
-  const { data } = await api.post<DoctorShareResponse>('/doctor-share/generate', payload)
+export async function generateShareToken(payload: DoctorShareCreate) {
+  const { data } = await api.post<DoctorShareResponse & { token: string }>('/doctor-share/generate', payload)
   return data
 }
 
@@ -31,14 +29,17 @@ export async function revokeShareToken(tokenId: number): Promise<DoctorShareResp
 
 // VERIFICA SE O LINK DE COMPARTILHAMENTO EXIGE PIN ANTES DO ACESSO
 export async function checkShareToken(token: string): Promise<DoctorShareCheckResponse> {
-  const { data } = await api.get<DoctorShareCheckResponse>(`/public/reports/share/${token}/check`)
+  const { data } = await api.post<DoctorShareCheckResponse>('/public/reports/share/check', { token })
   return data
 }
 
 // OBTEM RELATORIO MEDICO COMPARTILHADO VIA TOKEN PUBLICO (COM PIN OPCIONAL)
-export async function getPublicSharedReport(token: string, pin?: string): Promise<MedicalSummaryResponse> {
-  const { data } = await api.get<MedicalSummaryResponse>(`/public/reports/share/${token}`, {
-    params: pin ? { pin } : undefined,
+export async function getPublicSharedReport(token: string, pin?: string) {
+  const { data: grant } = await api.post<{ session: string; expires_at: string }>(
+    '/public/reports/share/unlock', { token, pin },
+  )
+  const { data } = await api.post<MedicalSummaryResponse>('/public/reports/share/view', {
+    session: grant.session,
   })
-  return data
+  return { report: data, expiresAt: Date.parse(grant.expires_at) }
 }

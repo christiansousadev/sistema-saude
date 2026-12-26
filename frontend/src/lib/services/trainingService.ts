@@ -1,3 +1,4 @@
+import { toLocalIsoDate } from '@/lib/dates'
 import api from '@/lib/api'
 import type {
   Exercise,
@@ -33,12 +34,12 @@ export async function deleteSession(id: number): Promise<void> {
 
 // RESUME O VOLUME SEMANAL E POR GRUPO MUSCULAR
 export async function getSummary(weeks = 8): Promise<TrainingSummary> {
-  const { data } = await api.get<TrainingSummary>('/training/summary', { params: { weeks } })
+  const { data } = await api.get<TrainingSummary>('/training/summary', { params: { weeks, today: toLocalIsoDate() } })
   return data
 }
 
 // CORRELACIONA O VOLUME COM A VARIACAO DE MASSA MUSCULAR E DE PESO
 export async function getCorrelation(weeks = 12): Promise<TrainingCorrelation> {
-  const { data } = await api.get<TrainingCorrelation>('/training/correlation', { params: { weeks } })
+  const { data } = await api.get<TrainingCorrelation>('/training/correlation', { params: { weeks, today: toLocalIsoDate() } })
   return data
 }

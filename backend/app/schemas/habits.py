@@ -4,7 +4,11 @@ import datetime as dt
 from pydantic import BaseModel, ConfigDict, Field
 
 
+from uuid import UUID
+
+
 class WaterIncrement(BaseModel):
+    request_id: UUID | None = None
     increment_ml: int = Field(default=250, ge=50, le=2000)
     date: dt.date | None = None
 

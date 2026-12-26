@@ -1,145 +1,57 @@
-import json
+import asyncio
+import contextlib
 import logging
 import mimetypes
 import re
-import time
-import uuid
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Annotated
 
 from fastapi import Depends, FastAPI, HTTPException, Request, Response, status
+from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
 from slowapi import _rate_limit_exceeded_handler
-from sqlalchemy.orm import Session
 from slowapi.errors import RateLimitExceeded
+from sqlalchemy import text
+from sqlalchemy.orm import Session
 
 from app.api.router import api_router
 from app.config import settings
 from app.core.deps import _extract_token, resolve_user_from_token
 from app.core.limiter import limiter
-from app.db.models import RefreshToken
-from app.db.session import SessionLocal, get_db
-from app.services import storage
+from app.core.operations import RequestPolicy, run_worker, setup_logging, validation_error
+from app.db import session
+from app.db.models import BiomarkerCatalog, PendingJob
+from app.db.session import get_db
+from app.services import biomarker_catalog, storage
 
-
-# ─── CONFIGURA LOGGING ESTRUTURADO ────────────────────────────────────────────
-
-class _JsonFormatter(logging.Formatter):
-    """serializa registros de auditoria (dict) para json de uma linha."""
-
-    def format(self, record: logging.LogRecord) -> str:  # type: ignore[override]
-        if isinstance(record.msg, dict):
-            entry = {
-                "ts": self.formatTime(record, "%Y-%m-%dT%H:%M:%S"),
-                "level": record.levelname,
-                "logger": record.name,
-                **record.msg,
-            }
-            return json.dumps(entry, ensure_ascii=False, default=str)
-        return super().format(record)
-
-
-def _setup_logging() -> None:
-    handler = logging.StreamHandler()
-    handler.setFormatter(_JsonFormatter())
-
-    # aplica o formatter estruturado em TODOS os loggers de auditoria
-    audit_loggers = (
-        "audit.auth",
-        "audit.clinical",
-        "audit.physical",
-        "audit.config",
-        "audit.deps",
-        "audit.ai_factory",
-        "audit.storage",
-        "audit.llm_service",
-        "audit.cv_service",
-        "audit.security",
-        "audit.api.admin",
-        "audit.startup",
-        "audit.error",
-        "audit.db",
-        "audit.habits",
-        "audit.nutrition",
-        "audit.training",
-        "audit.score",
-        "audit.export",
-    )
-    for name in audit_loggers:
-        log = logging.getLogger(name)
-        log.setLevel(logging.DEBUG)
-        log.handlers = [handler]
-        log.propagate = False
-
-    # uvicorn e sqlalchemy continuam no formato padrão
-    logging.getLogger("uvicorn.access").setLevel(logging.INFO)
-    logging.getLogger("sqlalchemy.engine").setLevel(logging.WARNING)
-
-
-# ─── CICLO DE VIDA DA APLICACAO ───────────────────────────────────────────────
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    _setup_logging()
-
-    # garante que o diretório de uploads exista na inicialização
-    upload_path = Path(settings.UPLOAD_DIR).resolve()
-    upload_path.mkdir(parents=True, exist_ok=True)
-
-    # configuração de storage inválida derruba o startup em vez de falhar no primeiro upload
-    storage_backend = storage.get_storage()
-
-    startup_log = logging.getLogger("audit.startup")
-    startup_log.setLevel(logging.INFO)
-    startup_log.info({
-        "event": "app_started",
-        "env": settings.APP_ENV,
-        "upload_dir": str(upload_path),
-        "storage_backend": storage_backend.name,
-        "allowed_origins": settings.ALLOWED_ORIGINS,
-    })
-
-    # M-5a: limpa refresh tokens expirados no startup para manter a tabela enxuta
+    setup_logging()
+    if settings.STORAGE_BACKEND == "local":
+        Path(settings.UPLOAD_DIR).mkdir(parents=True, exist_ok=True)
+    storage.get_storage()
+    with session.SessionLocal() as db:
+        # serializa a primeira carga quando duas réplicas iniciam juntas
+        if db.bind.dialect.name == "postgresql":
+            db.execute(text("SELECT pg_advisory_xact_lock(75180931)"))
+        biomarker_catalog.seed_catalog(db)
+    worker = asyncio.create_task(run_worker()) if settings.JOB_WORKER else None
     try:
-        from datetime import datetime, timezone
-        db = SessionLocal()
-        deleted = (
-            db.query(RefreshToken)
-            .filter(RefreshToken.expires_at < datetime.now(timezone.utc))
-            .delete()
-        )
-        db.commit()
-        db.close()
-        if deleted:
-            startup_log.info({"event": "expired_refresh_tokens_cleaned", "count": deleted})
-    except Exception as exc:
-        startup_log.warning({"event": "refresh_token_cleanup_error", "error": str(exc)})
+        yield
+    finally:
+        if worker:
+            worker.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await worker
 
-    # semeia o catálogo clínico e normaliza exames antigos; idempotente a cada startup
-    try:
-        from app.services import biomarker_catalog
-        db = SessionLocal()
-        try:
-            seeded = biomarker_catalog.seed_catalog(db)
-            backfilled = biomarker_catalog.backfill_all(db)
-        finally:
-            db.close()
-        startup_log.info({"event": "biomarker_catalog_ready", **seeded, **backfilled})
-    except Exception as exc:
-        startup_log.warning({"event": "biomarker_catalog_startup_error", "error": str(exc)})
-
-    yield
-
-    startup_log.info({"event": "app_shutdown"})
-
-
-# ─── INSTANCIA FASTAPI ────────────────────────────────────────────────────────
 
 app = FastAPI(
     title="Sistema Saúde API",
-    version="4.0.0",
+    version="4.1.0",
+    openapi_url="/openapi.json" if settings.APP_ENV != "production" else None,
     docs_url="/docs" if settings.APP_ENV != "production" else None,
     redoc_url="/redoc" if settings.APP_ENV != "production" else None,
     lifespan=lifespan,
@@ -153,47 +65,17 @@ app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)
 
 # ─── MIDDLEWARES ──────────────────────────────────────────────────────────────
 
+app.add_exception_handler(RequestValidationError, validation_error)
+app.add_middleware(RequestPolicy)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=settings.ALLOWED_ORIGINS,
     allow_credentials=True,
     # métodos e headers explícitos ao invés de wildcard
     allow_methods=["GET", "POST", "PATCH", "PUT", "DELETE", "OPTIONS"],
-    allow_headers=["Authorization", "Content-Type", "X-Request-ID"],
+    allow_headers=["Authorization", "Content-Type", "X-Request-ID", "Idempotency-Key"],
 )
 
-
-@app.middleware("http")
-async def _request_id_middleware(request: Request, call_next):
-    """injeta x-request-id em cada resposta para rastreabilidade."""
-    request_id = request.headers.get("x-request-id", str(uuid.uuid4()))
-    start = time.perf_counter()
-    response = await call_next(request)
-    elapsed_ms = round((time.perf_counter() - start) * 1000, 1)
-    response.headers["x-request-id"] = request_id
-    response.headers["x-response-time-ms"] = str(elapsed_ms)
-    return response
-
-
-# ─── HANDLER DE ERROS NAO TRATADOS ───────────────────────────────────────────
-
-@app.exception_handler(Exception)
-async def _unhandled_exception_handler(request: Request, exc: Exception):
-    logger = logging.getLogger("audit.error")
-    logger.error({
-        "event": "unhandled_exception",
-        "path": request.url.path,
-        "method": request.method,
-        "error": str(exc),
-        "type": type(exc).__name__,
-    })
-    return JSONResponse(
-        status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-        content={"detail": "erro interno no servidor"},
-    )
-
-
-# ─── ROUTERS ─────────────────────────────────────────────────────────────────
 
 app.include_router(api_router)
 
@@ -242,11 +124,14 @@ def serve_upload(
 
     user = resolve_user_from_token(jwt_token, db)
     # verifica que o arquivo pertence ao usuário autenticado
-    if file_owner_id != user.id and not user.is_superadmin:
+    if file_owner_id != user.id:
+        logging.getLogger("audit.storage").warning({"event": "private_upload_denied", "user_id": user.id})
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="acesso negado")
     user_id = user.id
 
     relative = f"{subfolder}/{filename}"
+    if db.query(PendingJob.id).filter_by(kind="delete", target=relative).first():
+        raise HTTPException(status_code=404, detail="arquivo removido")
     backend = storage.get_storage()
     audit = logging.getLogger("audit.storage")
 
@@ -264,7 +149,7 @@ def serve_upload(
                 headers={"Cache-Control": "no-store"},
             )
 
-        cache_headers = {"Cache-Control": "private, max-age=300"}
+        cache_headers = {"Cache-Control": "no-store"}
         if isinstance(backend, storage.LocalStorage):
             return FileResponse(backend.path_for(relative), headers=cache_headers)
 
@@ -290,3 +175,21 @@ def serve_upload(
 def health():
     # não expõe informação de ambiente ao exterior
     return {"status": "ok"}
+
+@app.get("/ready", tags=["infra"])
+def ready():
+    try:
+        with session.SessionLocal() as db:
+            if db.bind.dialect.name == "postgresql":
+                db.execute(text("SET LOCAL statement_timeout = '2s'"))
+                if db.scalar(text("SELECT version_num FROM alembic_version")) != "e1f2a3b4c5d6":
+                    raise RuntimeError("schema")
+            if not db.query(BiomarkerCatalog.id).first():
+                raise RuntimeError("catalog")
+            db.query(PendingJob.id).limit(1).all()
+        if settings.RATE_LIMIT_STORAGE_URI != "memory://" and not limiter._storage.check():
+            raise RuntimeError("limiter")
+        return {"status": "ready"}
+    except Exception:
+        logging.getLogger("audit.startup").error({"event": "readiness_failed"})
+        return JSONResponse({"status": "unavailable"}, status_code=503)

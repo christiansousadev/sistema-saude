@@ -18,12 +18,13 @@ from app.config import settings
 
 logger = logging.getLogger("audit.db")
 
-engine_kwargs = {"echo": False}
+engine_kwargs = {"echo": False, "hide_parameters": True}
 if "sqlite" in settings.DATABASE_URL:
     engine_kwargs["connect_args"] = {"check_same_thread": False}
 else:
     engine_kwargs.update({
         "pool_pre_ping": True,
+        "connect_args": {"connect_timeout": 5},
         "pool_size": settings.DB_POOL_SIZE,
         "max_overflow": settings.DB_MAX_OVERFLOW,
         "pool_timeout": settings.DB_POOL_TIMEOUT,

@@ -11,7 +11,10 @@ export default function ProtectedLayout({ children }: { children: React.ReactNod
   const router = useRouter()
 
   useEffect(() => {
-    if (!isLoading && !user) router.replace('/login')
+    if (!isLoading && !user) {
+      const target = window.location.pathname + window.location.search
+      router.replace('/login?redirect=' + encodeURIComponent(target))
+    }
   }, [user, isLoading, router])
 
   if (isLoading) {

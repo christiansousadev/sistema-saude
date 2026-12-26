@@ -1,6 +1,6 @@
 'use client'
 
-import { type FormEvent, useEffect, useState } from 'react'
+import { type FormEvent, useEffect, useRef, useState } from 'react'
 import { Check, Clock, Copy, ExternalLink, Link as LinkIcon, Lock, ShieldCheck, Stethoscope } from 'lucide-react'
 
 import { extractErrorMessage } from '@/lib/api'
@@ -30,6 +30,11 @@ const PIN_PATTERN = /^\d{4,8}$/
 
 // GERA, LISTA E REVOGA LINKS TEMPORARIOS DE ACESSO AO PRONTUARIO
 export default function DoctorShareModal({ isOpen, onClose }: DoctorShareModalProps) {
+  return isOpen ? <OpenShareModal onClose={onClose} /> : null
+}
+
+function OpenShareModal({ onClose }: Pick<DoctorShareModalProps, 'onClose'>) {
+  const visible = useRef(false)
   const [tokens, setTokens] = useState<DoctorShareResponse[]>([])
   const [loading, setLoading] = useState(true)
   const [generating, setGenerating] = useState(false)
@@ -41,9 +46,10 @@ export default function DoctorShareModal({ isOpen, onClose }: DoctorShareModalPr
   const [recipientName, setRecipientName] = useState('')
   const [expiresInHours, setExpiresInHours] = useState(48)
   const [pin, setPin] = useState('')
+  const [withoutPin, setWithoutPin] = useState(false)
 
   useEffect(() => {
-    if (!isOpen) return
+    visible.current = true
     let isMounted = true
     setLoading(true)
     setError(null)
@@ -52,17 +58,17 @@ export default function DoctorShareModal({ isOpen, onClose }: DoctorShareModalPr
       .listShareTokens()
       .then((data) => isMounted && setTokens(data.items))
       .catch((err) => {
-        console.error('[doctor-share] falha ao listar links', err)
         if (isMounted) setError(extractErrorMessage(err))
       })
       .finally(() => isMounted && setLoading(false))
     return () => {
+      visible.current = false
       isMounted = false
     }
-  }, [isOpen])
+  }, [])
 
   function shareUrl(token: string) {
-    return `${window.location.origin}/share/${token}`
+    return `${window.location.origin}/share/r#${token}`
   }
 
   async function copyLink(token: string) {
@@ -70,19 +76,19 @@ export default function DoctorShareModal({ isOpen, onClose }: DoctorShareModalPr
       await navigator.clipboard.writeText(shareUrl(token))
       setCopiedToken(token)
       setTimeout(() => setCopiedToken(null), 3000)
-    } catch (err) {
+    } catch {
       // a área de transferência exige https ou localhost
-      console.error('[doctor-share] falha ao copiar link', err)
       setError('Não foi possível copiar automaticamente. Use o botão de abrir e copie o endereço.')
     }
   }
 
   async function handleGenerate(event: FormEvent) {
     event.preventDefault()
+    if (loading || generating) return
     setError(null)
 
     const cleanPin = pin.trim()
-    if (cleanPin && !PIN_PATTERN.test(cleanPin)) {
+    if (!withoutPin && !PIN_PATTERN.test(cleanPin)) {
       setError('O PIN deve ter de 4 a 8 dígitos numéricos.')
       return
     }
@@ -92,14 +98,16 @@ export default function DoctorShareModal({ isOpen, onClose }: DoctorShareModalPr
       const created = await doctorShareService.generateShareToken({
         recipient_name: recipientName.trim() || null,
         expires_in_hours: expiresInHours,
-        pin: cleanPin || null,
+        pin: withoutPin ? null : cleanPin,
+        allow_without_pin: withoutPin,
       })
+      if (!visible.current) return
       setTokens((prev) => [created, ...prev])
       setRecipientName('')
       setPin('')
+      setWithoutPin(false)
       await copyLink(created.token)
     } catch (err) {
-      console.error('[doctor-share] falha ao gerar link', err)
       setError(extractErrorMessage(err))
     } finally {
       setGenerating(false)
@@ -112,7 +120,6 @@ export default function DoctorShareModal({ isOpen, onClose }: DoctorShareModalPr
       await doctorShareService.revokeShareToken(id)
       setTokens((prev) => prev.map((t) => (t.id === id ? { ...t, is_active: false } : t)))
     } catch (err) {
-      console.error('[doctor-share] falha ao revogar link', { id, err })
       setError(extractErrorMessage(err))
     } finally {
       setPendingRevoke(null)
@@ -123,18 +130,17 @@ export default function DoctorShareModal({ isOpen, onClose }: DoctorShareModalPr
 
   return (
     <Modal
-      open={isOpen}
+      open
       onClose={onClose}
       title="Compartilhar com médico"
-      description="Link somente leitura do seu prontuário, com prazo de validade e PIN opcional."
+      description="Link temporário para leitura do seu resumo de saúde."
       icon={Stethoscope}
       size="lg"
     >
       <div className="space-y-5">
         <p className="flex items-start gap-2.5 text-xs leading-relaxed text-text-2">
           <ShieldCheck className="mt-px h-4 w-4 flex-shrink-0 text-accent" aria-hidden="true" />
-          Quem tiver o link vê seu resumo de saúde, sem alterar dados nem acessar sua conta. Você pode revogar a
-          qualquer momento.
+          Envie o PIN por outro canal. O link só pode ser copiado nesta abertura. Depois, você ainda pode revogar o acesso.
         </p>
 
         <form
@@ -149,6 +155,7 @@ export default function DoctorShareModal({ isOpen, onClose }: DoctorShareModalPr
               </label>
               <input
                 id="share-recipient"
+                data-initial-focus
                 type="text"
                 maxLength={120}
                 placeholder="Ex.: Dra. Mariana, endocrinologia"
@@ -176,10 +183,11 @@ export default function DoctorShareModal({ isOpen, onClose }: DoctorShareModalPr
             </div>
             <div>
               <label htmlFor="share-pin" className={LABEL}>
-                PIN (opcional)
+                PIN
               </label>
               <input
                 id="share-pin"
+                disabled={withoutPin}
                 type="password"
                 inputMode="numeric"
                 autoComplete="new-password"
@@ -191,8 +199,16 @@ export default function DoctorShareModal({ isOpen, onClose }: DoctorShareModalPr
               />
             </div>
           </div>
+          <label className="flex items-center gap-2 text-xs text-text-2">
+            <input
+              type="checkbox"
+              checked={withoutPin}
+              onChange={e => { setWithoutPin(e.target.checked); setPin('') }}
+            />
+            Permitir acesso sem PIN a qualquer pessoa que tenha o link
+          </label>
           <div className="flex justify-end">
-            <Button type="submit" loading={generating}>
+            <Button type="submit" loading={generating} disabled={loading}>
               <LinkIcon className="h-4 w-4" aria-hidden="true" />
               Gerar e copiar link
             </Button>
@@ -267,15 +283,15 @@ export default function DoctorShareModal({ isOpen, onClose }: DoctorShareModalPr
                         </>
                       ) : (
                         <>
-                          <button type="button" onClick={() => copyLink(item.token)} className={SECONDARY_BUTTON}>
+                          {item.token && <button type="button" onClick={() => item.token && copyLink(item.token)} className={SECONDARY_BUTTON}>
                             {copiedToken === item.token ? (
                               <Check className="h-3.5 w-3.5 text-ok" aria-hidden="true" />
                             ) : (
                               <Copy className="h-3.5 w-3.5" aria-hidden="true" />
                             )}
                             {copiedToken === item.token ? 'Copiado' : 'Copiar'}
-                          </button>
-                          <a
+                          </button>}
+                          {item.token && <a
                             href={shareUrl(item.token)}
                             target="_blank"
                             rel="noopener noreferrer"
@@ -284,7 +300,7 @@ export default function DoctorShareModal({ isOpen, onClose }: DoctorShareModalPr
                             className={ICON_BUTTON}
                           >
                             <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />
-                          </a>
+                          </a>}
                           <button
                             type="button"
                             onClick={() => setPendingRevoke(item.id)}

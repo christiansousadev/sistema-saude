@@ -1,0 +1,22 @@
+{
+    # desliga registro de requisições com links de compartilhamento inclusive em erros
+    log {
+        exclude http.log.access http.log.error
+    }
+}
+{$DOMAIN} {
+    header {
+        Strict-Transport-Security "max-age=31536000"
+        X-Content-Type-Options nosniff
+        Referrer-Policy no-referrer
+        -Server
+    }
+    encode zstd gzip
+    @api path /api/* /uploads/* /health /ready
+    handle @api {
+        reverse_proxy backend:8000
+    }
+    handle {
+        reverse_proxy frontend:3000
+    }
+}

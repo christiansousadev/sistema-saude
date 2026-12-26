@@ -287,8 +287,15 @@ def create_meal(
     db: Annotated[Session, Depends(get_db)],
 ):
     try:
+        request_id = str(payload.request_id) if payload.request_id else None
+        if request_id:
+            db.query(User.id).filter_by(id=current_user.id).with_for_update().one()
+            previous = db.query(MealEntry).filter_by(user_id=current_user.id, request_id=request_id).first()
+            if previous:
+                return MealResponse.model_validate(previous)
         eaten_at = payload.eaten_at or datetime.now(timezone.utc)
         meal = MealEntry(
+            request_id=request_id,
             user_id=current_user.id,
             eaten_at=eaten_at,
             local_date=payload.local_date or date.today(),
@@ -299,6 +306,14 @@ def create_meal(
             carbs_g=payload.carbs_g,
             fat_g=payload.fat_g,
         )
+        if payload.favorite_name:
+            favorite = MealFavorite(
+                user_id=current_user.id, name=payload.favorite_name.strip(), meal_type=meal.meal_type,
+                kcal=meal.kcal, protein_g=meal.protein_g, carbs_g=meal.carbs_g, fat_g=meal.fat_g,
+            )
+            db.add(favorite)
+            db.flush()
+            meal.favorite_id = favorite.id
         db.add(meal)
         db.commit()
         db.refresh(meal)

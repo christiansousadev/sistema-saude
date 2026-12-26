@@ -57,6 +57,7 @@ def test_doctor_share_token_and_public_access(client, auth_headers):
     share_payload = {
         "recipient_name": "Dr. Fernando Cardiologista",
         "expires_in_hours": 72,
+        "allow_without_pin": True,
     }
     gen_res = client.post("/api/v1/doctor-share/generate", json=share_payload, headers=auth_headers)
     assert gen_res.status_code == 201
@@ -73,7 +74,10 @@ def test_doctor_share_token_and_public_access(client, auth_headers):
     assert any(t["id"] == token_id for t in list_res.json()["items"])
 
     # 3. acesso publico sem credenciais / cookies de autenticacao
-    pub_res = client.get(f"/api/v1/public/reports/share/{token}")
+    unlock = client.post("/api/v1/public/reports/share/unlock", json={"token": token})
+    assert unlock.status_code == 200
+    grant = {"session": unlock.json()["session"]}
+    pub_res = client.post("/api/v1/public/reports/share/view", json=grant)
     assert pub_res.status_code == 200
     report_data = pub_res.json()
     assert "patient" in report_data
@@ -86,7 +90,7 @@ def test_doctor_share_token_and_public_access(client, auth_headers):
     assert revoke_res.json()["is_active"] is False
 
     # 5. acesso publico apos revogacao deve ser negado (404)
-    pub_revoked = client.get(f"/api/v1/public/reports/share/{token}")
+    pub_revoked = client.post("/api/v1/public/reports/share/view", json=grant)
     assert pub_revoked.status_code == 404
 
 

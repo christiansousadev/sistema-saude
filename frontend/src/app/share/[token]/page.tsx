@@ -2,6 +2,7 @@
 
 import { type FormEvent, type ReactNode, useEffect, useState } from 'react'
 import { useParams } from 'next/navigation'
+import axios from 'axios'
 import { Activity, Clock, Lock, Printer, Stethoscope } from 'lucide-react'
 
 import { extractErrorMessage } from '@/lib/api'
@@ -47,7 +48,21 @@ function StatusCard({
 // PAGINA PUBLICA DO MEDICO: CHECA O LINK, PEDE O PIN QUANDO EXIGIDO E MOSTRA O PRONTUARIO
 export default function PublicSharedReportPage() {
   const params = useParams<{ token: string }>()
-  const token = params?.token
+  const [token, setToken] = useState<string | null>(null)
+  useEffect(() => {
+    const readToken = () => setToken(params.token === 'r' ? window.location.hash.slice(1) : params.token)
+    readToken()
+    window.addEventListener('hashchange', readToken)
+    return () => window.removeEventListener('hashchange', readToken)
+  }, [params.token])
+
+  // Cada mudança de convite descarta a leitura anterior, inclusive respostas ainda em trânsito.
+  return <SharedReport key={token} token={token} />
+}
+
+function SharedReport({ token }: { token: string | null }) {
+  const [expiresAt, setExpiresAt] = useState<number>(0)
+  const [retry, setRetry] = useState(0)
 
   const [report, setReport] = useState<MedicalSummaryResponse | null>(null)
   const [loading, setLoading] = useState(true)
@@ -59,23 +74,61 @@ export default function PublicSharedReportPage() {
   const [unlocking, setUnlocking] = useState(false)
 
   useEffect(() => {
-    if (!token) return
-
+    if (token === null) return
+    let live = true
+    setReport(null)
+    setNeedsPin(false)
+    setError(null)
+    setPinError(null)
+    setPinInput('')
+    if (!token) {
+      setLoading(false)
+      return
+    }
+    setLoading(true)
     doctorShareService
       .checkShareToken(token)
       .then((check) => {
+        if (!live) return
         if (check.requires_pin) {
           setNeedsPin(true)
           return
         }
-        return doctorShareService.getPublicSharedReport(token).then(setReport)
+        return doctorShareService.getPublicSharedReport(token).then(({ report, expiresAt }) => {
+          if (live) { setReport(report); setExpiresAt(expiresAt) }
+        })
       })
       .catch((err) => {
-        console.error('[share] link inválido ou expirado', err)
-        setError(extractErrorMessage(err, 'Link de compartilhamento expirado ou não encontrado.'))
+        if (live) setError(extractErrorMessage(err, 'Link de compartilhamento expirado ou não encontrado.'))
       })
-      .finally(() => setLoading(false))
-  }, [token])
+      .finally(() => { if (live) setLoading(false) })
+    return () => { live = false }
+  }, [token, retry])
+
+  useEffect(() => {
+    if (!report || !token) return
+    let live = true
+    const close = () => {
+      if (!live) return
+      setReport(null)
+      setError('A sessão de leitura terminou. Confirme o acesso novamente.')
+    }
+    const check = () => {
+      if (Date.now() >= expiresAt) return close()
+      void doctorShareService.checkShareToken(token).catch(close)
+    }
+    const expiry = setTimeout(close, Math.max(0, expiresAt - Date.now()))
+    const timer = setInterval(check, 30_000)
+    window.addEventListener('pageshow', check)
+    document.addEventListener('visibilitychange', check)
+    return () => {
+      live = false
+      clearInterval(timer)
+      clearTimeout(expiry)
+      window.removeEventListener('pageshow', check)
+      document.removeEventListener('visibilitychange', check)
+    }
+  }, [report, expiresAt, token])
 
   async function handleUnlock(event: FormEvent) {
     event.preventDefault()
@@ -84,13 +137,21 @@ export default function PublicSharedReportPage() {
     setUnlocking(true)
     setPinError(null)
     try {
-      setReport(await doctorShareService.getPublicSharedReport(token, pinInput))
+      const result = await doctorShareService.getPublicSharedReport(token, pinInput)
+      setReport(result.report)
+      setExpiresAt(result.expiresAt)
       setNeedsPin(false)
     } catch (err) {
-      console.error('[share] pin recusado', err)
-      setPinError('PIN incorreto. Confirme o código com o paciente.')
-      setPinInput('')
+      const status = axios.isAxiosError(err) ? err.response?.status : null
+      const message = extractErrorMessage(err, 'Não foi possível abrir o relatório. Tente novamente.')
+      if (status === 404 || status === 410) {
+        setError(message)
+        setNeedsPin(false)
+      } else {
+        setPinError(message === 'pin_invalid' ? 'PIN incorreto. Confirme o código com o paciente.' : message)
+      }
     } finally {
+      setPinInput('')
       setUnlocking(false)
     }
   }
@@ -157,7 +218,9 @@ export default function PublicSharedReportPage() {
         description={
           error ?? 'Este link expirou ou foi revogado pelo paciente. Peça um novo link para visualizar o prontuário.'
         }
-      />
+      >
+        {token && <Button className="w-full" onClick={() => setRetry(value => value + 1)}>Tentar novamente</Button>}
+      </StatusCard>
     )
   }
 

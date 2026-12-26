@@ -2,20 +2,15 @@
 
 import { Suspense, useEffect, useState } from 'react'
 import { useRouter, useSearchParams } from 'next/navigation'
-import { useForm } from 'react-hook-form'
-import { zodResolver } from '@hookform/resolvers/zod'
-import { z } from 'zod'
 import { ArrowLeft, CircleCheck, FileWarning } from 'lucide-react'
 
 import { extractErrorMessage } from '@/lib/api'
 import { formatDateTime, getFileUrl } from '@/lib/utils'
 import * as clinicalService from '@/lib/services/clinicalService'
 import type { ClinicalResponse } from '@/types'
-import { BIOMARKER_CATEGORIES, BIOMARKERS } from '@/lib/constants/biomarkers'
 import Button from '@/components/ui/Button'
-import Input from '@/components/ui/Input'
 import Spinner from '@/components/ui/Spinner'
-import Textarea from '@/components/ui/Textarea'
+import ClinicalReviewForm, { processing } from '@/components/clinical/ClinicalReviewForm'
 
 // ─── visualizador de arquivo (pdf ou imagem) ──────────────────────────────────
 
@@ -55,163 +50,6 @@ function FileViewer({ filePath }: { filePath: string | null }) {
   )
 }
 
-// ─── formulário de mapeamento manual ─────────────────────────────────────────
-
-const numericStringSchema = z
-  .string()
-  .optional()
-  .refine(
-    (val) => {
-      if (!val || val.trim() === '') return true
-      const num = Number(val.replace(',', '.'))
-      return !isNaN(num)
-    },
-    { message: 'Valor numérico inválido' }
-  )
-
-function getFormSchema() {
-  const schemaObj: Record<string, z.ZodTypeAny> = {
-    notes: z.string().optional(),
-  }
-  BIOMARKERS.forEach((m) => {
-    schemaObj[m.name] = numericStringSchema
-  })
-  return z.object(schemaObj).refine(
-    (data: Record<string, any>) =>
-      BIOMARKERS.some((m) => {
-        const val = data[m.name]
-        return typeof val === 'string' && val.trim() !== ''
-      }),
-    {
-      message: 'Preencha ao menos um biomarcador antes de salvar.',
-      path: ['root.serverError'],
-    }
-  )
-}
-
-function MappingForm({
-  record,
-  onSuccess,
-}: {
-  record: ClinicalResponse
-  onSuccess: () => void
-}) {
-  const [saving, setSaving] = useState(false)
-  const [serverError, setServerError] = useState<string | null>(null)
-
-  // pré-preenche se já havia dados extraídos parcialmente
-  const defaultValues: Record<string, string> = { notes: record.notes ?? '' }
-  const existing = record.extracted_data?.markers as
-    | Array<{ name: string; value: string | number }>
-    | undefined
-  if (existing?.length) {
-    existing.forEach((m) => {
-      defaultValues[m.name] = String(m.value)
-    })
-  }
-
-  const {
-    register,
-    handleSubmit,
-    formState: { errors },
-  } = useForm({
-    resolver: zodResolver(getFormSchema()),
-    defaultValues,
-  })
-
-  async function onSubmit(data: Record<string, any>) {
-    setServerError(null)
-
-    const markers = BIOMARKERS.filter((m) => data[m.name]?.trim()).map((m) => ({
-      name: m.name,
-      value: data[m.name].trim(),
-      unit: m.unit,
-      reference_range: m.reference,
-      status: null,
-    }))
-
-    setSaving(true)
-    try {
-      await clinicalService.patchClinicalData(
-        record.id,
-        {
-          engine: 'local_cv',
-          status: 'manual',
-          markers,
-        },
-        data.notes || undefined,
-      )
-      onSuccess()
-    } catch (err) {
-      setServerError(extractErrorMessage(err))
-    } finally {
-      setSaving(false)
-    }
-  }
-
-  return (
-    <form onSubmit={handleSubmit(onSubmit)} className="flex h-full flex-col">
-      {/* cabeçalho fixo do formulário */}
-      <div className="mb-4 flex-shrink-0">
-        <h2 className="text-lg font-semibold text-text-1">Mapeamento manual</h2>
-        <p className="mt-0.5 text-sm text-text-2">
-          Preencha os valores diretamente do laudo à esquerda.
-        </p>
-      </div>
-
-      {/* campos por categoria (área com scroll) */}
-      <div className="flex-1 overflow-y-auto pr-1 space-y-6 pb-4">
-        {BIOMARKER_CATEGORIES.map((category) => {
-          const markersInCategory = BIOMARKERS.filter((m) => m.category === category)
-          return (
-            <fieldset key={category}>
-              <legend className="mb-2 text-xs font-semibold uppercase tracking-widest text-text-3">
-                {category}
-              </legend>
-              <div className="grid grid-cols-2 gap-x-4 gap-y-3">
-                {markersInCategory.map((m) => (
-                  <Input
-                    key={m.name}
-                    label={m.name}
-                    type="text"
-                    inputMode="decimal"
-                    placeholder="—"
-                    helpText={`${m.unit} · ref: ${m.reference}`}
-                    error={errors[m.name]?.message as string | undefined}
-                    {...register(m.name)}
-                  />
-                ))}
-              </div>
-            </fieldset>
-          )
-        })}
-
-        <Textarea
-          label="Observações"
-          placeholder="Laboratório, médico solicitante, contexto clínico..."
-          rows={2}
-          error={errors.notes?.message as string | undefined}
-          {...register('notes')}
-        />
-      </div>
-
-      {/* rodapé fixo com erro + botão */}
-      <div className="flex-shrink-0 space-y-3 border-t border-border-subtle pt-4">
-        {(serverError || errors.root?.serverError?.message) && (
-          <div className="rounded-xl border border-alert/25 bg-alert-soft px-4 py-3 text-sm text-alert">
-            {serverError || (errors.root?.serverError?.message as string)}
-          </div>
-        )}
-        <Button type="submit" loading={saving} className="w-full" size="lg">
-          Confirmar e salvar biomarcadores
-        </Button>
-      </div>
-    </form>
-  )
-}
-
-// ─── conteúdo da página (usa useSearchParams) ─────────────────────────────────
-
 function ManualMappingContent() {
   const router = useRouter()
   const params = useSearchParams()
@@ -222,17 +60,32 @@ function ManualMappingContent() {
   const [fetchError, setFetchError] = useState<string | null>(null)
 
   useEffect(() => {
-    if (!id || isNaN(id)) {
+    if (!Number.isSafeInteger(id) || id < 1) {
       setFetchError('ID do exame inválido ou ausente.')
       setLoading(false)
       return
     }
-
-    clinicalService
-      .getClinical(id)
-      .then(setRecord)
-      .catch((err) => setFetchError(extractErrorMessage(err)))
-      .finally(() => setLoading(false))
+    let active = true
+    let timer: ReturnType<typeof setTimeout>
+    setLoading(true)
+    setFetchError(null)
+    async function load() {
+      try {
+        const current = await clinicalService.getClinical(id)
+        if (!active) return
+        setRecord(current)
+        if (processing(current)) timer = setTimeout(load, 3000)
+      } catch (err) {
+        if (active) setFetchError(extractErrorMessage(err))
+      } finally {
+        if (active) setLoading(false)
+      }
+    }
+    void load()
+    return () => {
+      active = false
+      clearTimeout(timer)
+    }
   }, [id])
 
   if (loading) {
@@ -255,7 +108,7 @@ function ManualMappingContent() {
   }
 
   return (
-    <div className="flex h-[calc(100vh-80px)] flex-col gap-4 pb-4">
+    <div className="flex flex-col gap-4 pb-4">
       {/* breadcrumb */}
       <div className="flex flex-shrink-0 items-center justify-between">
         <div>
@@ -267,7 +120,7 @@ function ManualMappingContent() {
             <ArrowLeft className="h-4 w-4" strokeWidth={2} />
             Exames clínicos
           </button>
-          <h1 className="text-xl font-bold text-text-1">Mapeamento manual</h1>
+          <h1 className="text-xl font-bold text-text-1">Revisão do laudo</h1>
           <p className="text-sm text-text-2">
             {formatDateTime(record.recorded_at)} · exame #{record.id}
           </p>
@@ -281,24 +134,24 @@ function ManualMappingContent() {
         )}
       </div>
 
-      {/* layout split */}
-      <div className="grid min-h-0 flex-1 grid-cols-1 gap-6 lg:grid-cols-2">
-        {/* coluna esquerda: laudo */}
-        <section className="min-h-0">
-          <p className="mb-2 text-xs font-semibold uppercase tracking-widest text-text-3">
-            Laudo original
-          </p>
-          <div className="h-[calc(100%-24px)]">
-            <FileViewer filePath={record.file_path} />
-          </div>
-        </section>
-
-        {/* coluna direita: formulário */}
-        <section className="flex min-h-0 flex-col rounded-card border border-border-subtle bg-surface-1 p-6 shadow-sm">
-          <MappingForm
-            record={record}
-            onSuccess={() => router.push('/dashboard')}
-          />
+      <div className={record.file_path ? 'grid min-w-0 grid-cols-1 gap-6 lg:grid-cols-2' : 'max-w-2xl'}>
+        {record.file_path && (
+          <section className="h-[46vh] min-h-64 lg:sticky lg:top-6 lg:h-[calc(100vh-120px)]">
+            <h2 className="mb-2 text-xs font-semibold uppercase tracking-widest text-text-3">Laudo original</h2>
+            <div className="h-[calc(100%-24px)]">
+              <FileViewer filePath={record.file_path} />
+            </div>
+          </section>
+        )}
+        <section className="min-w-0 rounded-card border border-border-subtle bg-surface-1 p-4 shadow-sm sm:p-6">
+          {processing(record) ? (
+            <div role="status" className="flex items-start gap-3 text-sm text-text-2">
+              <Spinner size="md" className="shrink-0 text-accent" />
+              <p>Extraindo os resultados. A tela será atualizada automaticamente. Você pode voltar ao histórico e conferir mais tarde.</p>
+            </div>
+          ) : (
+            <ClinicalReviewForm key={record.id} record={record} onSaved={() => router.push('/clinical')} />
+          )}
         </section>
       </div>
     </div>

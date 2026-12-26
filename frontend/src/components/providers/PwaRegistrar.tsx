@@ -15,7 +15,7 @@ export default function PwaRegistrar() {
       navigator.serviceWorker
         .register('/sw.js')
         .then((registration) => registration.update().catch(() => undefined))
-        .catch((error) => console.error('[pwa] falha ao registrar o service worker', error))
+        .catch((error) => console.error('[pwa] falha ao registrar o service worker'))
     }
 
     // em produção espera o load para não disputar banda com a primeira renderização

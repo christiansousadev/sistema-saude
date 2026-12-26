@@ -1,5 +1,5 @@
 # ── stage 1: instalação de dependências ──────────────────────────────────────
-FROM node:20-alpine AS deps
+FROM node:22-alpine AS deps
 
 WORKDIR /app
 
@@ -9,15 +9,24 @@ RUN apk add --no-cache libc6-compat
 COPY package.json package-lock.json ./
 
 # ci garante install reproduzível a partir do lockfile
-RUN npm ci
+RUN --mount=type=cache,target=/root/.npm \
+    npm ci --no-audit --no-fund --prefer-offline --fetch-retries=4 --maxsockets=6
 
 
 # ── stage 2: build da aplicação ───────────────────────────────────────────────
-FROM node:20-alpine AS builder
+FROM deps AS builder
 
-WORKDIR /app
+# o npm pode ignorar falhas de rede em binários opcionais que o build exige
+RUN --mount=type=cache,target=/root/.npm \
+    arch="$(node -p 'process.arch')" && \
+    for pkg in "@next/swc-linux-$arch-musl" "@tailwindcss/oxide-linux-$arch-musl" "lightningcss-linux-$arch-musl"; do \
+      if ! node -e "require(process.argv[1])" "$pkg" 2>/dev/null; then \
+        version="$(node -p "require('./package-lock.json').packages['node_modules/$pkg'].version")" || exit 1; \
+        npm install --no-save --no-audit --no-fund --prefer-offline --fetch-retries=4 --fetch-timeout=900000 "$pkg@$version" || exit 1; \
+        node -e "require(process.argv[1])" "$pkg" || exit 1; \
+      fi; \
+    done
 
-COPY --from=deps /app/node_modules ./node_modules
 COPY . .
 
 # NEXT_PUBLIC_* são embutidas em tempo de build — passar via --build-arg
@@ -26,13 +35,14 @@ ARG NEXT_PUBLIC_STORAGE_URL=http://localhost:8000/uploads
 
 ENV NEXT_PUBLIC_API_URL=$NEXT_PUBLIC_API_URL \
     NEXT_PUBLIC_STORAGE_URL=$NEXT_PUBLIC_STORAGE_URL \
-    NEXT_TELEMETRY_DISABLED=1
+    NEXT_TELEMETRY_DISABLED=1 \
+    RAYON_NUM_THREADS=2
 
-RUN npm run build
+RUN --network=none npm run build
 
 
 # ── stage 3: imagem de produção ───────────────────────────────────────────────
-FROM node:20-alpine AS runner
+FROM node:22-alpine AS runner
 
 WORKDIR /app
 

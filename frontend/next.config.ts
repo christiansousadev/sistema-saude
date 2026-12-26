@@ -1,23 +1,20 @@
-import type { NextConfig } from "next";
-
-// deriva host/protocolo permitidos para imagens a partir da url real de storage —
-// um wildcard https genérico (hostname: "**") anula a allowlist de segurança do next/image
-const storageUrl = new URL(process.env.NEXT_PUBLIC_STORAGE_URL ?? "http://localhost:8000/uploads");
+import type { NextConfig } from "next"
 
 const nextConfig: NextConfig = {
-  // gera .next/standalone para imagem Docker mínima
   output: "standalone",
-
-  images: {
-    remotePatterns: [
-      {
-        protocol: storageUrl.protocol === "https:" ? "https" : "http",
-        hostname: storageUrl.hostname,
-        port: storageUrl.port || undefined,
-        pathname: "/uploads/**",
-      },
-    ],
+  experimental: { cpus: 2 },
+  poweredByHeader: false,
+  async headers() {
+    return [{
+      source: "/:path*",
+      headers: [
+        { key: "X-Content-Type-Options", value: "nosniff" },
+        { key: "Referrer-Policy", value: "no-referrer" },
+        { key: "Content-Security-Policy", value: "frame-ancestors 'none'; base-uri 'self'; object-src 'none'" },
+        { key: "Permissions-Policy", value: "geolocation=(), microphone=(), camera=(self)" },
+      ],
+    }]
   },
-};
+}
 
-export default nextConfig;
+export default nextConfig

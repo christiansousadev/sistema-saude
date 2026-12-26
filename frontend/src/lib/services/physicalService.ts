@@ -16,3 +16,8 @@ export async function createPhysical(formData: FormData): Promise<PhysicalRespon
 export async function deletePhysical(id: number): Promise<void> {
   await api.delete(`/physical/${id}`)
 }
+
+export async function getPhysical(id: number): Promise<PhysicalResponse> {
+  const { data } = await api.get<PhysicalResponse>('/physical/' + id)
+  return data
+}

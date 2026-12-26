@@ -46,7 +46,7 @@ export default function MedicationWidget() {
       .listMedications(false)
       .then((data) => isMounted && setMedications(data.items))
       .catch((err) => {
-        console.error('[medications] falha ao carregar medicamentos', err)
+        console.error('[medications] falha ao carregar medicamentos')
         if (isMounted) setError(extractErrorMessage(err))
       })
       .finally(() => isMounted && setLoading(false))
@@ -76,7 +76,7 @@ export default function MedicationWidget() {
       setForm(EMPTY_FORM)
       setShowAddForm(false)
     } catch (err) {
-      console.error('[medications] falha ao cadastrar', err)
+      console.error('[medications] falha ao cadastrar')
       setError(extractErrorMessage(err))
     } finally {
       setSubmitting(false)
@@ -89,7 +89,7 @@ export default function MedicationWidget() {
       const updated = await medicationService.updateMedication(med.id, { is_active: !med.is_active })
       setMedications((prev) => prev.map((item) => (item.id === med.id ? updated : item)))
     } catch (err) {
-      console.error('[medications] falha ao alterar status', { id: med.id, err })
+      console.error('[medications] falha ao alterar status')
       setError(extractErrorMessage(err))
     }
   }
@@ -100,7 +100,7 @@ export default function MedicationWidget() {
       await medicationService.deleteMedication(id)
       setMedications((prev) => prev.filter((item) => item.id !== id))
     } catch (err) {
-      console.error('[medications] falha ao remover', { id, err })
+      console.error('[medications] falha ao remover')
       setError(extractErrorMessage(err))
     } finally {
       setPendingDelete(null)

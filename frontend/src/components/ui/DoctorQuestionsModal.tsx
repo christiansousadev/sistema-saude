@@ -31,7 +31,7 @@ export default function DoctorQuestionsModal({ isOpen, onClose }: DoctorQuestion
     getDoctorQuestions()
       .then((res) => isMounted && setData(res))
       .catch((err) => {
-        console.error('[doctor-questions] falha ao gerar perguntas', err)
+        console.error('[doctor-questions] falha ao gerar perguntas')
         if (isMounted) setError(extractErrorMessage(err))
       })
       .finally(() => isMounted && setLoading(false))
@@ -54,7 +54,7 @@ export default function DoctorQuestionsModal({ isOpen, onClose }: DoctorQuestion
       setTimeout(() => setCopied(false), 2500)
     } catch (err) {
       // a área de transferência exige https ou localhost
-      console.error('[doctor-questions] falha ao copiar', err)
+      console.error('[doctor-questions] falha ao copiar')
       setError('Não foi possível copiar automaticamente. Selecione o texto e copie manualmente.')
     }
   }
@@ -129,7 +129,7 @@ export default function DoctorQuestionsModal({ isOpen, onClose }: DoctorQuestion
               {error}
             </p>
           )}
-          <p className="text-[11px] text-text-3">{data!.disclaimer}</p>
+          <p className="text-[11px] text-text-3">{data!.fallback_reason || (data!.engine === 'llm' ? 'Gerado por IA.' : 'Gerado por regras locais.')} {data!.disclaimer}</p>
         </div>
       )}
     </Modal>

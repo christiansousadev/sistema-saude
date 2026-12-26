@@ -7,9 +7,13 @@ import type {
   PanelsResponse,
 } from '@/types'
 
-export async function listClinical(skip = 0, limit = 20): Promise<ClinicalListResponse> {
+export async function listClinical(
+  skip = 0,
+  limit = 20,
+  filters: { q?: string; state?: string; validated_only?: boolean } = {},
+): Promise<ClinicalListResponse> {
   const { data } = await api.get<ClinicalListResponse>('/clinical/', {
-    params: { skip, limit },
+    params: { skip, limit, ...filters },
   })
   return data
 }
@@ -27,11 +31,15 @@ export async function createClinical(formData: FormData): Promise<ClinicalRespon
 export async function patchClinicalData(
   id: number,
   extractedData: object,
-  notes?: string,
+  notes?: string | null,
+  expectedRevision?: number,
+  removedIndices: number[] = [],
 ): Promise<ClinicalResponse> {
   const { data } = await api.patch<ClinicalResponse>(`/clinical/${id}/data`, {
     extracted_data: extractedData,
     notes,
+    expected_revision: expectedRevision,
+    removed_indices: removedIndices,
   })
   return data
 }
@@ -63,4 +71,19 @@ export async function getBiomarkerCatalog(specialty?: string): Promise<CatalogRe
     params: specialty ? { specialty } : undefined,
   })
   return data
+}
+
+
+export interface ClinicalRevision {
+  version: number
+  user_id: number
+  reviewed_at: string
+  previous: ClinicalResponse['extracted_data']
+  removed_indices: number[]
+  notes: string | null
+}
+
+export async function getClinicalRevisions(id: number): Promise<ClinicalRevision[]> {
+  const { data } = await api.get<{ revisions: ClinicalRevision[] }>(`/clinical/${id}/revisions`)
+  return data.revisions
 }

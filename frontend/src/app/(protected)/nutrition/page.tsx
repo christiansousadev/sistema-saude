@@ -1,6 +1,6 @@
 'use client'
 
-import { type FormEvent, useCallback, useEffect, useState } from 'react'
+import { type FormEvent, useCallback, useEffect, useRef, useState } from 'react'
 import { ChevronLeft, ChevronRight, Pencil, Plus, Star, Trash2, Utensils, X } from 'lucide-react'
 
 import { extractErrorMessage } from '@/lib/api'
@@ -88,6 +88,8 @@ export default function NutritionPage() {
   const [editingGoal, setEditingGoal] = useState(false)
 
   const [form, setForm] = useState(EMPTY_FORM)
+  const request = useRef<{ key: string; id: string } | null>(null)
+  const [favoriteName, setFavoriteName] = useState('')
   const [saveAsFavorite, setSaveAsFavorite] = useState(false)
   const [submitting, setSubmitting] = useState(false)
   const [formError, setFormError] = useState<string | null>(null)
@@ -105,7 +107,7 @@ export default function NutritionPage() {
       setSummary(weekData)
       setError(null)
     } catch (err) {
-      console.error('[nutrition] falha ao carregar diário', { isoDate, err })
+      console.error('[nutrition] falha ao carregar diário')
       setError(extractErrorMessage(err))
     } finally {
       setLoading(false)
@@ -120,7 +122,7 @@ export default function NutritionPage() {
     nutritionService
       .listFavorites()
       .then(setFavorites)
-      .catch((err) => console.error('[nutrition] falha ao carregar favoritos', err))
+      .catch((err) => console.error('[nutrition] falha ao carregar favoritos'))
   }, [])
 
   const goal: NutritionGoal | null = diary?.goal ?? null
@@ -128,6 +130,7 @@ export default function NutritionPage() {
 
   async function handleAddMeal(event: FormEvent) {
     event.preventDefault()
+    if (submitting) return
     setFormError(null)
 
     const description = form.description.trim()
@@ -149,25 +152,26 @@ export default function NutritionPage() {
 
     setSubmitting(true)
     try {
-      await nutritionService.createMeal({
-        description,
-        meal_type: form.meal_type,
-        local_date: selectedDate,
-        ...macros,
-      })
-      if (saveAsFavorite) {
-        const favorite = await nutritionService.createFavorite({
-          name: description,
-          meal_type: form.meal_type,
-          ...macros,
-        })
-        setFavorites((prev) => [...prev, favorite])
+      const payload = {
+        description, meal_type: form.meal_type, local_date: selectedDate, ...macros,
+        favorite_name: saveAsFavorite ? (favoriteName.trim() || description.slice(0, 120)) : undefined,
       }
+      const key = JSON.stringify(payload)
+      if (key !== request.current?.key) request.current = { key, id: crypto.randomUUID() }
+      const saved = await nutritionService.createMeal({ ...payload, request_id: request.current.id })
+      request.current = null
+      if (saved.favorite_id != null) {
+        const { id: _id, ...meal } = saved
+        setFavorites((prev) => [{
+          ...meal, id: saved.favorite_id!, name: payload.favorite_name!, use_count: 0,
+        }, ...prev.filter((f) => f.id !== saved.favorite_id)])
+      }
+      setFavoriteName('')
       setForm({ ...EMPTY_FORM, meal_type: form.meal_type })
       setSaveAsFavorite(false)
       await loadDay(selectedDate)
     } catch (err) {
-      console.error('[nutrition] falha ao registrar refeição', err)
+      console.error('[nutrition] falha ao registrar refeição')
       setFormError(extractErrorMessage(err))
     } finally {
       setSubmitting(false)
@@ -182,7 +186,7 @@ export default function NutritionPage() {
       )
       await loadDay(selectedDate)
     } catch (err) {
-      console.error('[nutrition] falha ao registrar favorito', { id: favorite.id, err })
+      console.error('[nutrition] falha ao registrar favorito')
       setError(extractErrorMessage(err))
     }
   }
@@ -192,7 +196,7 @@ export default function NutritionPage() {
       await nutritionService.deleteFavorite(favorite.id)
       setFavorites((prev) => prev.filter((f) => f.id !== favorite.id))
     } catch (err) {
-      console.error('[nutrition] falha ao remover favorito', { id: favorite.id, err })
+      console.error('[nutrition] falha ao remover favorito')
       setError(extractErrorMessage(err))
     }
   }
@@ -202,7 +206,7 @@ export default function NutritionPage() {
       await nutritionService.deleteMeal(meal.id)
       await loadDay(selectedDate)
     } catch (err) {
-      console.error('[nutrition] falha ao remover refeição', { id: meal.id, err })
+      console.error('[nutrition] falha ao remover refeição')
       setError(extractErrorMessage(err))
     }
   }
@@ -425,6 +429,15 @@ export default function NutritionPage() {
               Salvar também como favorito
             </label>
 
+            {saveAsFavorite && (
+              <label className="block text-xs text-text-2">
+                Nome do favorito
+                <input type="text" value={favoriteName} maxLength={120}
+                  placeholder={form.description.trim().slice(0, 120) || 'Use a descrição da refeição'}
+                  className="mt-1 block min-h-11 w-full rounded-control border border-border-subtle bg-surface-2 px-3"
+                  onChange={(e) => setFavoriteName(e.target.value)} />
+              </label>
+            )}
             {formError && (
               <p role="alert" className="rounded-control border border-alert/25 bg-alert-soft px-3 py-2 text-xs text-alert">
                 {formError}

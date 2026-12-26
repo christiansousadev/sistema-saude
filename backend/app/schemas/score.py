@@ -44,5 +44,6 @@ class ScoreHistoryPoint(BaseModel):
 class ScoreHistoryResponse(BaseModel):
     days: int
     points: list[ScoreHistoryPoint]
+    recorded_dates: list[date] = Field(default_factory=list)
     average: float | None = None
     algo_version: str

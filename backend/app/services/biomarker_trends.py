@@ -1,33 +1,19 @@
 import logging
-import re
 from typing import Any
 
 from app.services.biomarker_catalog import (
     STATIC_INDEX,
     CatalogIndex,
     distance_to_range,
-    parse_reference_range,
+    interpret_marker,
+    parse_numeric,
+    unit_key,
 )
 
 logger = logging.getLogger("audit.clinical")
 
 # variação percentual abaixo da qual o marcador é considerado estável
 _STABLE_PCT = 3.0
-
-
-def _parse_float(val: Any) -> float | None:
-    if val is None:
-        return None
-    try:
-        if isinstance(val, (int, float)):
-            return float(val)
-        cleaned = str(val).replace(",", ".").strip()
-        match = re.search(r"[-+]?\d*\.?\d+", cleaned)
-        if match:
-            return float(match.group(0))
-        return None
-    except Exception:
-        return None
 
 
 # DEFINE A TENDENCIA PELA POLARIDADE DO ANALITO E PELA FAIXA DE REFERENCIA
@@ -80,18 +66,19 @@ def calculate_biomarker_trends(
     catalog = index or STATIC_INDEX
 
     # o pareamento usa o código do analito, então "Glicose" e "Glicemia em Jejum" se encontram
-    prev_map: dict[str, float] = {}
+    prev_map: dict[tuple[str, str], float] = {}
     for m in previous_markers or []:
         name = m.get("name")
-        val = _parse_float(m.get("value"))
+        val = parse_numeric(m.get("value"))
         if name and val is not None:
-            prev_map[catalog.resolve(name) or name] = val
+            prev_map[(catalog.resolve(name) or name, unit_key(m.get("unit")))] = val
 
     enriched: list[dict[str, Any]] = []
 
     for marker in current_markers:
+        marker = interpret_marker(marker, catalog, sex)
         name = marker.get("name", "")
-        curr_val = _parse_float(marker.get("value"))
+        curr_val = parse_numeric(marker.get("value"))
         code = catalog.resolve(name)
         entry = catalog.get(code)
 
@@ -102,14 +89,16 @@ def calculate_biomarker_trends(
             "unit": marker.get("unit", ""),
             "reference_range": marker.get("reference_range"),
             "status": marker.get("status"),
+            "classification_source": marker["classification_source"],
             "delta_value": None,
             "delta_pct": None,
             "trend": "novo",
             "alert": None,
         }
 
-        key = code or name
-        if curr_val is not None and key in prev_map:
+        unit = unit_key(marker.get("unit"))
+        key = (code or name, unit)
+        if curr_val is not None and entry and unit == unit_key(entry.unit) and key in prev_map:
             prev_val = prev_map[key]
             delta = round(curr_val - prev_val, 2)
             item["delta_value"] = delta
@@ -118,13 +107,11 @@ def calculate_biomarker_trends(
                 pct = round((delta / prev_val) * 100, 1)
                 item["delta_pct"] = pct
 
-                bounds = parse_reference_range(marker.get("reference_range"))
-                if bounds == (None, None) and entry:
-                    bounds = entry.reference_for(sex)
-                # analito fora do catálogo mantém a regra antiga: queda é favorável
-                polarity = entry.polarity if entry else "lower_better"
-
-                item["trend"] = _classify_trend(prev_val, curr_val, pct, polarity, bounds)
+                bounds = marker["ref_min"], marker["ref_max"]
+                if marker.get("status") is None or bounds == (None, None):
+                    enriched.append(item)
+                    continue
+                item["trend"] = _classify_trend(prev_val, curr_val, pct, entry.polarity, bounds)
 
                 if abs(pct) >= 15.0 and item["trend"] == "piora":
                     item["alert"] = (

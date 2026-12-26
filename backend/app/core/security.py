@@ -5,7 +5,7 @@ from datetime import datetime, timedelta, timezone
 
 from jose import JWTError, jwt
 import bcrypt
-from cryptography.fernet import Fernet
+from cryptography.fernet import Fernet, InvalidToken, MultiFernet
 from cryptography.hazmat.primitives.kdf.hkdf import HKDF
 from cryptography.hazmat.primitives import hashes
 
@@ -76,43 +76,44 @@ def decode_access_token(token: str) -> dict | None:
         return None
 
 
-# DERIVA CHAVE DE CRIPTOGRAFIA USANDO HKDF (S-3: substituição do padding de zeros)
-def _get_encryption_key() -> bytes:
-    """
-    Deriva uma chave Fernet de 32 bytes a partir do SECRET_KEY usando HKDF-SHA256.
-    HKDF garante entropia máxima independente do tamanho ou conteúdo do SECRET_KEY.
-    """
-    hkdf = HKDF(
-        algorithm=hashes.SHA256(),
-        length=32,
-        salt=None,
-        info=b"sistema-saude-api-key-encryption-v1",
-    )
-    raw_key = hkdf.derive(settings.SECRET_KEY.encode("utf-8"))
-    return base64.urlsafe_b64encode(raw_key)
+def _cipher(purpose: bytes, *, current_only: bool = False) -> MultiFernet:
+    keys = [settings.ENCRYPTION_KEY or settings.SECRET_KEY]
+    if not current_only:
+        keys.extend(settings.PREVIOUS_ENCRYPTION_KEYS)
+    # a chave de sessão antiga só é usada na leitura de credenciais legadas
+    if not current_only and purpose == _API and settings.SECRET_KEY not in keys:
+        keys.append(settings.SECRET_KEY)
+    ciphers = []
+    for secret in keys:
+        raw = HKDF(algorithm=hashes.SHA256(), length=32, salt=None, info=purpose).derive(secret.encode())
+        ciphers.append(Fernet(base64.urlsafe_b64encode(raw)))
+    return MultiFernet(ciphers)
 
 
-# CRIPTOGRAFA A CHAVE DE API COM FERNET
-def encrypt_api_key(api_key: str | None) -> str | None:
-    if not api_key:
-        return api_key
+_API = b"sistema-saude-api-key-encryption-v1"
+_TOTP = b"sistema-saude-totp-encryption-v1"
+
+
+def _decrypt(value: str, purpose: bytes, *, current_only: bool = False) -> str | None:
     try:
-        fernet = Fernet(_get_encryption_key())
-        return fernet.encrypt(api_key.encode("utf-8")).decode("utf-8")
-    except Exception as exc:
-        logger.error({"event": "encrypt_api_key_error", "error": str(exc)})
-        raise
-
-
-# DESCRIPTOGRAFA A CHAVE DE API
-def decrypt_api_key(encrypted_api_key: str | None) -> str | None:
-    if not encrypted_api_key:
-        return encrypted_api_key
-    try:
-        fernet = Fernet(_get_encryption_key())
-        return fernet.decrypt(encrypted_api_key.encode("utf-8")).decode("utf-8")
-    except Exception as exc:
-        logger.warning({"event": "decrypt_api_key_error", "error": str(exc)})
-        # SEGURANÇA: não faz fallback para plaintext — retorna None e loga o erro
-        # Isso força re-configuração da chave em vez de expor dados antigos
+        return _cipher(purpose, current_only=current_only).decrypt(value.encode()).decode()
+    except (InvalidToken, UnicodeError):
+        if not current_only:
+            logger.warning({"event": "protected_value_unavailable"})
         return None
+
+
+def encrypt_api_key(api_key: str | None) -> str | None:
+    return _cipher(_API).encrypt(api_key.encode()).decode() if api_key else api_key
+
+
+def decrypt_api_key(encrypted_api_key: str | None, *, current_only: bool = False) -> str | None:
+    return _decrypt(encrypted_api_key, _API, current_only=current_only) if encrypted_api_key else encrypted_api_key
+
+
+def encrypt_totp_secret(value: str) -> str:
+    return _cipher(_TOTP).encrypt(value.encode()).decode()
+
+
+def decrypt_totp_secret(value: str, *, current_only: bool = False) -> str | None:
+    return _decrypt(value, _TOTP, current_only=current_only) if value else None

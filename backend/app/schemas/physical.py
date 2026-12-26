@@ -31,6 +31,7 @@ class PhysicalAiAnalysis(BaseModel):
 
 
 class PhysicalCreate(BaseModel):
+    model_config = {"allow_inf_nan": False}
     recorded_at: datetime
     weight_kg: float | None = Field(default=None, ge=20, le=500)
     body_fat_pct: float | None = Field(default=None, ge=0, le=100)

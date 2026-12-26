@@ -93,13 +93,17 @@ function clinicalStatus(tests: ClinicalResponse[]): {
   label: string
   abnormal: number | null
 } {
-  if (!tests.length) return { tone: 'none', label: 'Sem exames', abnormal: null }
-
-  const markers = tests[0].extracted_data?.markers as ClinicalMarker[] | undefined
-  if (!markers?.length) return { tone: 'warn', label: 'Dados pendentes', abnormal: null }
-
+  const markers = tests.find((test) => test.is_validated)?.extracted_data?.markers
+  if (!markers?.length) return { tone: 'none', label: 'Sem resultados confirmados', abnormal: null }
   const abnormal = markers.filter((m) => m.status === 'alto' || m.status === 'baixo').length
-  if (!abnormal) return { tone: 'ok', label: 'Tudo normal', abnormal }
+  const unknown = markers.filter((m) => !m.status).length
+  if (unknown === markers.length) return { tone: 'none', label: 'Sem classificação', abnormal: null }
+  if (unknown) return {
+    tone: abnormal > 2 ? 'alert' : 'warn',
+    label: `${unknown} de ${markers.length} sem classificação`,
+    abnormal,
+  }
+  if (!abnormal) return { tone: 'ok', label: 'Na faixa de referência', abnormal }
   if (abnormal <= 2) return { tone: 'warn', label: 'Atenção', abnormal }
   return { tone: 'alert', label: 'Fora da faixa', abnormal }
 }
@@ -145,7 +149,7 @@ export default function DashboardPage() {
   useEffect(() => {
     Promise.allSettled([
       physicalService.listPhysical(0, 52), // histórico anual completo para o gráfico
-      clinicalService.listClinical(0, 20), // últimos 20 exames para o gráfico lipídico
+      clinicalService.listClinical(0, 20, { validated_only: true }), // últimos 20 exames para o gráfico lipídico
       scoreService.getTodayScore(),
     ])
       .then(([pRes, cRes, sRes]) => {
@@ -153,13 +157,13 @@ export default function DashboardPage() {
         if (cRes.status === 'fulfilled') setClinicals(cRes.value.items)
         // o índice é acessório: se falhar, o painel segue sem ele
         if (sRes.status === 'fulfilled') setVitality(sRes.value)
-        else console.error('[dashboard] falha ao carregar índice de vitalidade', sRes.reason)
+        else console.error('[dashboard] falha ao carregar índice de vitalidade')
         // exibe erro se qualquer uma das requisições falhar
         if (pRes.status === 'rejected') {
-          console.error('[dashboard] falha ao carregar medições', pRes.reason)
+          console.error('[dashboard] falha ao carregar medições')
           setError(extractErrorMessage(pRes.reason))
         } else if (cRes.status === 'rejected') {
-          console.error('[dashboard] falha ao carregar exames', cRes.reason)
+          console.error('[dashboard] falha ao carregar exames')
           setError(extractErrorMessage(cRes.reason))
         }
       })
@@ -298,7 +302,7 @@ export default function DashboardPage() {
               unit={exams.abnormal === 1 ? 'alterado' : 'alterados'}
               status={exams.tone}
               statusLabel={exams.label}
-              footnote={clinicals[0] ? `Último em ${formatDate(clinicals[0].recorded_at)}` : 'Nenhum laudo enviado'}
+              footnote={clinicals[0] ? `Último em ${formatDate(clinicals[0].extracted_data?.exam_date || clinicals[0].recorded_at)}` : 'Nenhum resultado confirmado'}
               href="/clinical"
             />
           </div>
@@ -378,7 +382,7 @@ export default function DashboardPage() {
 
         <section className="space-y-3">
           <div className="flex items-center justify-between">
-            <SectionLabel>Últimos exames clínicos</SectionLabel>
+            <SectionLabel>Últimos exames confirmados</SectionLabel>
             <Link href="/clinical" className="text-xs font-medium text-accent transition-colors hover:text-text-1">
               Ver todos
             </Link>
@@ -387,7 +391,7 @@ export default function DashboardPage() {
             <EmptyState
               compact
               icon={FlaskConical}
-              title="Nenhum exame cadastrado"
+              title="Nenhum exame confirmado"
               description="Envie um laudo em PDF ou imagem para extrair os biomarcadores."
               actionLabel="Adicionar exame"
               href="/clinical"
@@ -399,21 +403,21 @@ export default function DashboardPage() {
                 return (
                   <li key={c.id} className={`${CARD} px-4 py-3`}>
                     <div className="mb-2 flex items-center justify-between text-sm">
-                      <span className="font-medium text-text-1">{formatDate(c.recorded_at)}</span>
+                      <span className="font-medium text-text-1">{formatDate(c.extracted_data?.exam_date || c.recorded_at)}</span>
                       {c.extraction_engine && (
                         <span className="rounded-full border border-border-subtle px-2 py-0.5 text-[11px] text-text-3">
                           {c.extraction_engine}
                         </span>
                       )}
                     </div>
-                    {markers?.slice(0, 3).map((m) => (
-                      <div key={m.name} className="flex items-center justify-between py-0.5 text-xs">
+                    {markers?.slice(0, 3).map((m, index) => (
+                      <div key={index} className="flex items-center justify-between py-0.5 text-xs">
                         <span className="text-text-3">{m.name}</span>
                         <div className="flex items-center gap-1.5">
                           <span className="metric font-medium text-text-2">
                             {m.value} {m.unit}
                           </span>
-                          <MarkerDot status={m.status} />
+                          {m.status ? <MarkerDot status={m.status} /> : <span className="text-text-3">Sem classificação</span>}
                         </div>
                       </div>
                     ))}

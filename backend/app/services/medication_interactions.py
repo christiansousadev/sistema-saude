@@ -1,6 +1,6 @@
 from typing import Any
 
-from app.services.biomarker_catalog import STATIC_INDEX, CatalogIndex, parse_numeric
+from app.services.biomarker_catalog import STATIC_INDEX, CatalogIndex, parse_numeric, unit_key
 
 
 # ANALISA INTERACOES E CORRELACOES CLINICAS ENTRE MEDICAMENTOS E BIOMARCADORES
@@ -29,6 +29,9 @@ def analyze_medication_biomarker_interactions(
     for m in markers:
         name = m.get("name", "")
         code = m.get("analyte_code") or catalog.resolve(name)
+        entry = catalog.get(code)
+        if entry and "unit" in m and unit_key(m.get("unit")) != unit_key(entry.unit):
+            continue
         if code:
             by_code.setdefault(code, m)
         by_name[name.lower()] = m
@@ -75,7 +78,7 @@ def analyze_medication_biomarker_interactions(
     if has_med("vitamina d", "colecalciferol"):
         vit_d = find_marker("VITAMINA_D")
         num = parse_numeric(vit_d.get("value")) if vit_d else None
-        if vit_d and num is not None and (num >= 70 or vit_d.get("status") == "alto"):
+        if vit_d and num is not None and vit_d.get("status") == "alto" and unit_key(vit_d.get("unit")) == "ng/mL":
             alerts.append({
                 "marker": vit_d.get("name", "Vitamina D"),
                 "medication": "Suplemento de Vitamina D",

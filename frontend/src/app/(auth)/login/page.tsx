@@ -43,7 +43,7 @@ function LoginForm() {
     setLoading(true)
     try {
       // volta para a página que o usuário tentava acessar antes do redirect de login
-      await login(email, password, redirectTo, requiresTotp ? totpCode : undefined)
+      await login(email, password, requiresTotp ? totpCode : undefined)
     } catch (err: unknown) {
       const msg = extractErrorMessage(err, 'e-mail ou senha incorretos')
       if (msg === 'totp_required') {
@@ -157,10 +157,13 @@ function LoginForm() {
           )}
         </form>
 
+        <Link href="/recover" className="block text-center text-sm text-accent">
+          Recuperar acesso com meu código
+        </Link>
         {!requiresTotp && (
           <p className="text-center text-sm text-text-2">
             Não tem conta?{' '}
-            <Link href="/register" className="font-medium text-accent transition hover:text-accent">
+            <Link href={redirectTo ? '/register?redirect=' + encodeURIComponent(redirectTo) : '/register'} className="font-medium text-accent transition hover:text-accent">
               Criar conta
             </Link>
           </p>

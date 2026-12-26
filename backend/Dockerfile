@@ -1,28 +1,17 @@
 # ── stage 1: compilação de dependências ──────────────────────────────────────
-FROM python:3.12-slim AS builder
+FROM python:3.12-slim-trixie AS builder
 
 WORKDIR /build
 
-# libs de sistema necessárias para compilar Pillow e psycopg2
-RUN apt-get update && apt-get install -y --no-install-recommends \
-        gcc \
-        libpq-dev \
-        libjpeg-dev \
-        libpng-dev \
-        libtiff-dev \
-        libwebp-dev \
-        libopenjp2-7-dev \
-        libmagic-dev \
-    && rm -rf /var/lib/apt/lists/*
-
 COPY requirements.txt .
 
-# instala pacotes em /install — será copiado para o stage final
-RUN pip install --no-cache-dir --prefix=/install -r requirements.txt
+# usa as distribuições binárias das dependências fixadas
+RUN --mount=type=cache,target=/root/.cache/pip \
+    pip install --disable-pip-version-check --retries 5 --timeout 90 --prefix=/install -r requirements.txt
 
 
 # ── stage 2: imagem de produção ───────────────────────────────────────────────
-FROM python:3.12-slim AS runner
+FROM python:3.12-slim-trixie AS runner
 
 WORKDIR /app
 
@@ -31,11 +20,11 @@ WORKDIR /app
 RUN apt-get update && apt-get install -y --no-install-recommends \
         curl \
         libjpeg62-turbo \
-        libpng16-16 \
+        libpng16-16t64 \
         libtiff6 \
         libwebp7 \
         libopenjp2-7 \
-        libmagic1 \
+        libmagic1t64 \
         tesseract-ocr \
         tesseract-ocr-por \
     && rm -rf /var/lib/apt/lists/*
@@ -59,5 +48,4 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 
 EXPOSE 8000
 
-# executa migrations e sobe o servidor
-CMD ["sh", "-c", "alembic upgrade head && uvicorn app.main:app --host 0.0.0.0 --port 8000 --workers 1"]
+CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000", "--no-access-log"]

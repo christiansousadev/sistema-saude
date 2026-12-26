@@ -16,22 +16,24 @@ def test_doctor_share_pin_protection(client, auth_headers):
     assert res.json()["has_pin"] is True
 
     # 2. pre-check informa que exige pin
-    check_res = client.get(f"/api/v1/public/reports/share/{token}/check")
+    check_res = client.post("/api/v1/public/reports/share/check", json={"token": token})
     assert check_res.status_code == 200
     assert check_res.json()["requires_pin"] is True
 
     # 3. acesso sem pin e bloqueado com 401 pin_required
-    no_pin_res = client.get(f"/api/v1/public/reports/share/{token}")
+    no_pin_res = client.post("/api/v1/public/reports/share/unlock", json={"token": token})
     assert no_pin_res.status_code == 401
     assert no_pin_res.json()["detail"] == "pin_required"
 
     # 4. acesso com pin incorreto e bloqueado com 401 pin_invalid
-    wrong_pin_res = client.get(f"/api/v1/public/reports/share/{token}?pin=0000")
+    wrong_pin_res = client.post("/api/v1/public/reports/share/unlock", json={"token": token, "pin": "0000"})
     assert wrong_pin_res.status_code == 401
     assert wrong_pin_res.json()["detail"] == "pin_invalid"
 
     # 5. acesso com pin correto e liberado (200)
-    ok_res = client.get(f"/api/v1/public/reports/share/{token}?pin=5432")
+    unlock = client.post("/api/v1/public/reports/share/unlock", json={"token": token, "pin": "5432"})
+    assert unlock.status_code == 200
+    ok_res = client.post("/api/v1/public/reports/share/view", json={"session": unlock.json()["session"]})
     assert ok_res.status_code == 200
     assert "patient" in ok_res.json()
 
@@ -84,15 +86,15 @@ def test_medication_biomarker_interaction_alerts(client, auth_headers, test_user
 
 def test_2fa_totp_setup_and_login_flow(client, auth_headers, test_user):
     # 1. inicia setup de 2fa
-    setup_res = client.post("/api/v1/auth/2fa/setup", headers=auth_headers)
+    setup_res = client.post("/api/v1/auth/2fa/setup", json={"password": "SenhaForte123!"}, headers=auth_headers)
     assert setup_res.status_code == 200
     setup_data = setup_res.json()
     secret = setup_data["secret"]
     assert "otpauth://" in setup_data["otpauth_url"]
 
     # 2. tenta validar com codigo invalido
-    bad_verify = client.post("/api/v1/auth/2fa/verify", json={"code": "000000"}, headers=auth_headers)
-    assert bad_verify.status_code == 400
+    bad_verify = client.post("/api/v1/auth/2fa/verify", json={"code": "a00000"}, headers=auth_headers)
+    assert bad_verify.status_code == 422
 
     # 3. valida com codigo valido
     valid_code = pyotp.TOTP(secret).now()
@@ -115,6 +117,6 @@ def test_2fa_totp_setup_and_login_flow(client, auth_headers, test_user):
 
     # 6. desativa 2fa
     disable_code = pyotp.TOTP(secret).now()
-    disable_res = client.post("/api/v1/auth/2fa/disable", json={"code": disable_code}, headers=auth_headers)
+    disable_res = client.post("/api/v1/auth/2fa/disable", json={"password": "SenhaForte123!", "totp_code": disable_code})
     assert disable_res.status_code == 200
     assert disable_res.json()["is_totp_enabled"] is False

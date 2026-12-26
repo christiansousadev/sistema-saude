@@ -92,6 +92,8 @@ function groupSets(session: WorkoutSession): Array<{ name: string; summary: stri
 }
 
 export default function TrainingPage() {
+  const [hasMore, setHasMore] = useState(false)
+  const [moreLoading, setMoreLoading] = useState(false)
   const [sessions, setSessions] = useState<WorkoutSession[]>([])
   const [summary, setSummary] = useState<TrainingSummary | null>(null)
   const [correlation, setCorrelation] = useState<TrainingCorrelation | null>(null)
@@ -116,11 +118,12 @@ export default function TrainingPage() {
         trainingService.getCorrelation(12),
       ])
       setSessions(sessionList.items)
+      setHasMore(sessionList.items.length < sessionList.total)
       setSummary(weekly)
       setCorrelation(corr)
       setError(null)
     } catch (err) {
-      console.error('[training] falha ao carregar treinos', err)
+      console.error('[training] falha ao carregar treinos')
       setError(extractErrorMessage(err))
     } finally {
       setLoading(false)
@@ -132,7 +135,7 @@ export default function TrainingPage() {
     trainingService
       .listExercises()
       .then(setExercises)
-      .catch((err) => console.error('[training] falha ao carregar exercícios', err))
+      .catch((err) => console.error('[training] falha ao carregar exercícios'))
   }, [load])
 
   function updateRow(key: number, patch: Partial<SetRow>) {
@@ -169,10 +172,24 @@ export default function TrainingPage() {
       // exercícios digitados pela primeira vez passam a aparecer nas sugestões
       trainingService.listExercises().then(setExercises).catch(() => undefined)
     } catch (err) {
-      console.error('[training] falha ao registrar treino', err)
+      console.error('[training] falha ao registrar treino')
       setFormError(extractErrorMessage(err))
     } finally {
       setSubmitting(false)
+    }
+  }
+
+  async function loadMoreSessions() {
+    if (moreLoading) return
+    setMoreLoading(true)
+    try {
+      const page = await trainingService.listSessions(sessions.length, 10)
+      setSessions((prev) => [...prev, ...page.items.filter(item => !prev.some(s => s.id === item.id))])
+      setHasMore(page.items.length > 0 && sessions.length + page.items.length < page.total)
+    } catch {
+      setError('Não foi possível buscar mais treinos.')
+    } finally {
+      setMoreLoading(false)
     }
   }
 
@@ -181,7 +198,7 @@ export default function TrainingPage() {
       await trainingService.deleteSession(session.id)
       await load()
     } catch (err) {
-      console.error('[training] falha ao remover treino', { id: session.id, err })
+      console.error('[training] falha ao remover treino')
       setError(extractErrorMessage(err))
     }
   }
@@ -502,6 +519,12 @@ export default function TrainingPage() {
                   </li>
                 ))}
               </ul>
+            )}
+            {hasMore && (
+              <button type="button" className="min-h-11 w-full rounded-control border border-border-subtle text-sm"
+                disabled={moreLoading} onClick={loadMoreSessions}>
+                {moreLoading ? 'Carregando…' : 'Ver mais treinos'}
+              </button>
             )}
           </section>
         </div>

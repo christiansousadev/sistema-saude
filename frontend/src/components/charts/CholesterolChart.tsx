@@ -6,7 +6,6 @@ import {
   Legend,
   Line,
   LineChart,
-  ReferenceLine,
   ResponsiveContainer,
   Tooltip,
   XAxis,
@@ -14,7 +13,7 @@ import {
 } from 'recharts'
 
 import { formatDate } from '@/lib/utils'
-import { TONE_CLASSES, rangeTone, type Polarity, type ReferenceRange } from '@/lib/telemetry'
+import { TONE_CLASSES, markerStatusTone, type Polarity } from '@/lib/telemetry'
 import type { ClinicalMarker, ClinicalResponse } from '@/types'
 import DeltaChip from '@/components/ui/DeltaChip'
 import EmptyState from '@/components/ui/EmptyState'
@@ -25,6 +24,7 @@ type LipidKey = 'total' | 'hdl' | 'ldl' | 'trig'
 interface DataPoint {
   ts: number
   dateLabel: string
+  markers: Partial<Record<LipidKey, ClinicalMarker>>
   total: number | null
   hdl: number | null
   ldl: number | null
@@ -45,72 +45,48 @@ interface TooltipEntry {
   payload: DataPoint
 }
 
-// metadados de cada fração: cor da série, faixa desejável e polaridade do delta
+// A referência e a classificação pertencem a cada amostra.
 const LINE_META: Record<
   LipidKey,
-  { label: string; color: string; range: ReferenceRange; rangeText: string; polarity: Polarity }
+  { label: string; color: string; polarity: Polarity }
 > = {
   total: {
     label: 'Total',
     color: 'var(--color-text-2)',
-    range: { max: 200 },
-    rangeText: 'desejável < 200',
     polarity: 'lower_better',
   },
   hdl: {
     label: 'HDL',
     color: 'var(--color-ok)',
-    range: { min: 40 },
-    rangeText: 'desejável > 40',
     polarity: 'higher_better',
   },
   ldl: {
     label: 'LDL',
     color: 'var(--color-alert)',
-    range: { max: 130 },
-    rangeText: 'desejável < 130',
     polarity: 'lower_better',
   },
   trig: {
     label: 'Triglicerídeos',
     color: 'var(--color-warn)',
-    range: { max: 150 },
-    rangeText: 'desejável < 150',
     polarity: 'lower_better',
   },
 }
 
 const LIPID_KEYS = Object.keys(LINE_META) as LipidKey[]
 
-// ordem importa: padrões mais específicos antes de "colesterol" genérico
-const MARKER_PATTERNS: Array<[string, LipidKey]> = [
-  ['hdl', 'hdl'],
-  ['ldl', 'ldl'],
-  ['triglicer', 'trig'],
-  ['colesterol total', 'total'],
-  ['colesterol', 'total'],
-]
-
-// RESOLVE O NOME DO MARCADOR PARA A FRACAO LIPIDICA CORRESPONDENTE
-function resolveKey(name: string): LipidKey | null {
-  const normalized = name
-    .toLowerCase()
-    .normalize('NFD')
-    .replace(/[̀-ͯ]/g, '')
-    .trim()
-  // vldl e não-hdl não entram no gráfico
-  if (normalized.includes('vldl') || normalized.includes('nao-hdl') || normalized.includes('nao hdl')) {
-    return null
-  }
-  for (const [pattern, key] of MARKER_PATTERNS) {
-    if (normalized.includes(pattern)) return key
-  }
-  return null
+const LIPID_CODES: Record<string, LipidKey> = {
+  HDL: 'hdl', LDL: 'ldl', TRIGLICERIDEOS: 'trig', COLESTEROL_TOTAL: 'total',
 }
 
-function parseValue(v: string | number): number | null {
-  const n = typeof v === 'number' ? v : parseFloat(String(v).replace(',', '.'))
-  return isNaN(n) ? null : n
+function parseValue(value: string | number): number | null {
+  if (typeof value === 'string' && !/^[+-]?(?:\d+[.,]?\d*|[.,]\d+)$/.test(value.trim())) return null
+  const parsed = Number(String(value).replace(',', '.'))
+  return Number.isFinite(parsed) ? parsed : null
+}
+
+function timestamp(record: ClinicalResponse) {
+  const date = record.extracted_data?.exam_date
+  return Date.parse(date ? `${date}T12:00:00Z` : record.recorded_at)
 }
 
 // PREPARA OS PONTOS EM ORDEM CRONOLOGICA COM O VALOR ANTERIOR DE CADA FRACAO
@@ -118,12 +94,13 @@ function buildPoints(records: ClinicalResponse[]): DataPoint[] {
   const last: Record<LipidKey, number | null> = { total: null, hdl: null, ldl: null, trig: null }
 
   return [...records]
-    .filter((r) => r.extracted_data?.markers?.length)
-    .sort((a, b) => new Date(a.recorded_at).getTime() - new Date(b.recorded_at).getTime())
+    .filter((r) => r.is_validated && r.extracted_data?.markers?.length)
+    .sort((a, b) => timestamp(a) - timestamp(b) || Date.parse(a.recorded_at) - Date.parse(b.recorded_at) || a.id - b.id)
     .map((r) => {
       const point: DataPoint = {
-        ts: new Date(r.recorded_at).getTime(),
-        dateLabel: formatDate(r.recorded_at),
+        ts: timestamp(r),
+        markers: {},
+        dateLabel: formatDate(r.extracted_data?.exam_date || r.recorded_at),
         total: null,
         hdl: null,
         ldl: null,
@@ -132,8 +109,12 @@ function buildPoints(records: ClinicalResponse[]): DataPoint[] {
       }
       const markers = r.extracted_data?.markers as ClinicalMarker[] | undefined
       markers?.forEach((m) => {
-        const key = resolveKey(m.name)
-        if (key) point[key] = parseValue(m.value)
+        if (m.unit.trim() !== 'mg/dL') return
+        const key = LIPID_CODES[m.analyte_code ?? '']
+        if (key) {
+          point[key] = parseValue(m.value)
+          point.markers[key] = m
+        }
       })
       LIPID_KEYS.forEach((key) => {
         if (point[key] != null) last[key] = point[key]
@@ -157,7 +138,8 @@ function ChartTooltip({ active, payload }: { active?: boolean; payload?: Tooltip
           const meta = LINE_META[key]
           if (!meta || entry.value == null) return null
           const previous = point.previous[key]
-          const tone = TONE_CLASSES[rangeTone(entry.value, meta.range)]
+          const marker = point.markers[key]
+          const tone = TONE_CLASSES[markerStatusTone(marker?.status)]
 
           return (
             <div key={key}>
@@ -180,7 +162,7 @@ function ChartTooltip({ active, payload }: { active?: boolean; payload?: Tooltip
                   </span>
                 </span>
               </div>
-              <p className="pl-[1.125rem] text-[10px] text-text-3">{meta.rangeText}</p>
+              <p className="pl-[1.125rem] text-[10px] text-text-3">{marker?.status ?? 'Sem classificação'} {marker?.reference_range ?? ''}</p>
             </div>
           )
         })}
@@ -199,7 +181,7 @@ export default function CholesterolChart({ records, className = '' }: Cholestero
     return (
       <EmptyState
         compact
-        title="Nenhum dado lipídico ainda"
+        title="Sem resultados confirmados em mg/dL"
         description="Colesterol, HDL, LDL e triglicerídeos aparecem aqui após o primeiro laudo."
         actionLabel="Adicionar laudo"
         href="/clinical"
@@ -249,29 +231,6 @@ export default function CholesterolChart({ records, className = '' }: Cholestero
               formatter={(value) => (
                 <span className="text-text-2">{LINE_META[value as LipidKey]?.label ?? value}</span>
               )}
-            />
-
-            {/* limites desejáveis: a cor acompanha a série a que cada limite pertence */}
-            <ReferenceLine
-              y={200}
-              stroke={LINE_META.total.color}
-              strokeOpacity={0.5}
-              strokeDasharray="4 3"
-              label={{ value: 'Total 200', position: 'insideTopRight', fontSize: 10, fill: 'var(--color-text-3)' }}
-            />
-            <ReferenceLine
-              y={150}
-              stroke={LINE_META.trig.color}
-              strokeOpacity={0.5}
-              strokeDasharray="4 3"
-              label={{ value: 'Trig 150', position: 'insideTopRight', fontSize: 10, fill: 'var(--color-text-3)' }}
-            />
-            <ReferenceLine
-              y={130}
-              stroke={LINE_META.ldl.color}
-              strokeOpacity={0.5}
-              strokeDasharray="4 3"
-              label={{ value: 'LDL 130', position: 'insideTopRight', fontSize: 10, fill: 'var(--color-text-3)' }}
             />
 
             {LIPID_KEYS.map((key) => (

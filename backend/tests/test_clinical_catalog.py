@@ -185,9 +185,15 @@ def test_manual_validation_rewrites_normalized_results(client, auth_headers, tes
     assert (by_code["TSH"].ref_min, by_code["TSH"].ref_max) == (0.4, 4.0)
     assert by_code["TSH"].status == "alto"
 
-    # regravar o exame substitui os resultados em vez de acumular
+    # Enviar só o primeiro marcador preserva o segundo até a remoção explícita.
     payload["extracted_data"]["markers"] = payload["extracted_data"]["markers"][:1]
-    client.patch(f"/api/v1/clinical/{exam.id}/data", json=payload, headers=auth_headers)
+    res = client.patch(f"/api/v1/clinical/{exam.id}/data", json=payload, headers=auth_headers)
+    assert res.status_code == 200
+    assert len(res.json()["extracted_data"]["markers"]) == 2
+    payload["expected_revision"] = res.json()["revision"]
+    payload["removed_indices"] = [1]
+    payload["extracted_data"]["markers"][0]["source_index"] = 0
+    assert client.patch(f"/api/v1/clinical/{exam.id}/data", json=payload, headers=auth_headers).status_code == 200
     assert db_session.query(BiomarkerResult).filter(BiomarkerResult.clinical_test_id == exam.id).count() == 1
 
     # remover o exame remove os resultados normalizados

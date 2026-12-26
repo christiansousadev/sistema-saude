@@ -10,7 +10,7 @@ from app.schemas.reports import (
     PatientProfileSummary,
     PhysicalSummaryReport,
 )
-from app.services.biomarker_trends import calculate_biomarker_trends
+from app.services.clinical_review import latest_confirmed
 from app.services.medication_interactions import analyze_medication_biomarker_interactions
 
 
@@ -91,28 +91,11 @@ def build_medical_summary(user: User, db: Session) -> MedicalSummaryResponse:
     )
 
     # 3. registros clinicos
-    clinical_base_q = db.query(ClinicalTest).filter(ClinicalTest.user_id == user.id)
-    total_exams = clinical_base_q.count()
-    validated_count = clinical_base_q.filter(ClinicalTest.is_validated.is_(True)).count()
-
-    latest_two = (
-        clinical_base_q.order_by(ClinicalTest.recorded_at.desc()).limit(2).all()
-    )
-    latest_clinical = latest_two[0] if latest_two else None
-    prev_clinical = latest_two[1] if len(latest_two) > 1 else None
-
-    latest_markers_raw = (
-        latest_clinical.extracted_data.get("markers", [])
-        if latest_clinical and latest_clinical.extracted_data
-        else []
-    )
-    prev_markers_raw = (
-        prev_clinical.extracted_data.get("markers", [])
-        if prev_clinical and prev_clinical.extracted_data
-        else []
-    )
-
-    enriched_markers = calculate_biomarker_trends(latest_markers_raw, prev_markers_raw)
+    validated_count = db.query(ClinicalTest).filter(
+        ClinicalTest.user_id == user.id, ClinicalTest.is_validated.is_(True),
+    ).count()
+    total_exams = validated_count
+    latest_date, enriched_markers, metadata = latest_confirmed(db, user.id, user.sex)
 
     alerts: list[dict[str, Any]] = []
     for m in enriched_markers:
@@ -148,7 +131,8 @@ def build_medical_summary(user: User, db: Session) -> MedicalSummaryResponse:
 
     clinical_summary = ClinicalSummaryReport(
         total_exams=total_exams,
-        latest_exam_date=latest_clinical.recorded_at if latest_clinical else None,
+        latest_exam_date=latest_date,
+        **metadata,
         latest_markers=enriched_markers,
         active_alerts=alerts,
         validated_exams_count=validated_count,

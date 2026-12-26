@@ -90,7 +90,12 @@ class MealBase(BaseModel):
     fat_g: float = Field(default=0, ge=0, le=1000)
 
 
+from uuid import UUID
+
+
 class MealCreate(MealBase):
+    request_id: UUID | None = None
+    favorite_name: str | None = Field(default=None, min_length=1, max_length=120, pattern=r"\S")
     eaten_at: datetime | None = None
     # dia no fuso do usuário; sem ele vale a data do servidor
     local_date: date | None = None

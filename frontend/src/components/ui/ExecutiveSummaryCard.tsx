@@ -43,7 +43,7 @@ export default function ExecutiveSummaryCard({ onOpenQuestions }: ExecutiveSumma
       setSummary(await getExecutiveSummary())
       setError(null)
     } catch (err) {
-      console.error('[executive-summary] falha ao carregar síntese', err)
+      console.error('[executive-summary] falha ao carregar síntese')
       setError(extractErrorMessage(err))
     } finally {
       setLoading(false)
@@ -183,7 +183,7 @@ export default function ExecutiveSummaryCard({ onOpenQuestions }: ExecutiveSumma
       )}
 
       <p className="mt-4 text-[11px] text-text-3">
-        Atualizada em {generatedAt}. {summary.disclaimer}
+        {summary.fallback_reason || (summary.engine === 'llm' ? 'Gerado por IA.' : 'Gerado por regras locais.')} Atualizada em {generatedAt}. {summary.disclaimer}
       </p>
     </section>
   )

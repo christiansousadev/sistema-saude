@@ -1,8 +1,10 @@
 'use client'
 
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { Bell, Droplets, Plus, RotateCcw } from 'lucide-react'
 
+import { useLocalDay } from '@/lib/hooks/useLocalDay'
+import { useAuth } from '@/contexts/AuthContext'
 import { extractErrorMessage } from '@/lib/api'
 import { parseIsoDate, toLocalIsoDate } from '@/lib/dates'
 import * as habitsService from '@/lib/services/habitsService'
@@ -12,34 +14,31 @@ import { CARD, ICON_BUTTON } from '@/components/ui/formStyles'
 
 const GOAL_ML = 2500
 const STEP_ML = 250
-const STORAGE_KEY = 'ss_hydration'
 
 // RASTREADOR DE HIDRATACAO DIARIA NO DIA LOCAL, COM MINI HISTORICO DE 7 DIAS
 export default function HydrationWidget() {
+  const { user } = useAuth()
   const [amountMl, setAmountMl] = useState(0)
   const [goalMl, setGoalMl] = useState(GOAL_ML)
   const [history, setHistory] = useState<DailyHabitResponse[]>([])
   const [ready, setReady] = useState(false)
   const [isUpdating, setIsUpdating] = useState(false)
   const [error, setError] = useState<string | null>(null)
-  // dia local fixado na montagem: o mesmo usado nas chamadas e no destaque do gráfico
-  const [today] = useState(() => toLocalIsoDate())
+  const pendingKey = useRef<string | null>(null)
+  const { today, setToday } = useLocalDay()
+
+  useEffect(() => {
+    try { localStorage.removeItem('ss_hydration') } catch {}
+  }, [])
 
   useEffect(() => {
     let isMounted = true
-
+    pendingKey.current = null
+    setReady(false)
+    setAmountMl(0)
+    setHistory([])
+    setError(null)
     async function loadData() {
-      // valor do cache local aparece antes da resposta do servidor
-      try {
-        const raw = localStorage.getItem(STORAGE_KEY)
-        if (raw) {
-          const parsed = JSON.parse(raw) as { date: string; amount_ml: number }
-          if (parsed.date === today && isMounted) setAmountMl(parsed.amount_ml)
-        }
-      } catch {
-        // storage indisponível, segue sem cache
-      }
-
       try {
         const [todayHabit, historyData] = await Promise.all([
           habitsService.getTodayHabit(today),
@@ -49,10 +48,9 @@ export default function HydrationWidget() {
         setAmountMl(todayHabit.water_ml)
         setGoalMl(todayHabit.water_goal_ml || GOAL_ML)
         setHistory(historyData.items || [])
-        cache(todayHabit.water_ml)
       } catch (err) {
-        console.error('[hydration] falha ao carregar hidratação', err)
-        if (isMounted) setError('Sem conexão: exibindo o último valor salvo neste aparelho.')
+        console.error('[hydration] falha ao carregar hidratação')
+        if (isMounted) setError('Não foi possível carregar os dados de hidratação. Tente novamente.')
       } finally {
         if (isMounted) setReady(true)
       }
@@ -62,7 +60,7 @@ export default function HydrationWidget() {
     return () => {
       isMounted = false
     }
-  }, [today])
+  }, [today, user?.id])
 
   // reflete registros feitos fora do widget, como os do command menu
   useEffect(() => {
@@ -81,15 +79,7 @@ export default function HydrationWidget() {
     }
     window.addEventListener(habitsService.WATER_UPDATED_EVENT, handleExternalUpdate)
     return () => window.removeEventListener(habitsService.WATER_UPDATED_EVENT, handleExternalUpdate)
-  }, [today])
-
-  function cache(value: number) {
-    try {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify({ date: today, amount_ml: value }))
-    } catch {
-      // storage indisponível, vale só para a sessão
-    }
-  }
+  }, [today, user?.id])
 
   function applyToHistory(habit: DailyHabitResponse) {
     setHistory((prev) =>
@@ -99,19 +89,22 @@ export default function HydrationWidget() {
 
   async function addWater() {
     if (isUpdating) return
+    const day = toLocalIsoDate()
+    if (day !== today) { setToday(day); return }
     const previous = amountMl
-    // atualização otimista, desfeita se o servidor recusar
-    setAmountMl(previous + STEP_ML)
     setIsUpdating(true)
     setError(null)
     try {
-      const updated = await habitsService.incrementWater(STEP_ML, today)
+      const key = pendingKey.current ?? crypto.randomUUID()
+      pendingKey.current = key
+      const updated = await habitsService.incrementWater(STEP_ML, day, key)
+      if (pendingKey.current !== key || toLocalIsoDate() !== day) return
+      pendingKey.current = null
       setAmountMl(updated.water_ml)
       setGoalMl(updated.water_goal_ml || GOAL_ML)
       applyToHistory(updated)
-      cache(updated.water_ml)
     } catch (err) {
-      console.error('[hydration] falha ao registrar água', err)
+      console.error('[hydration] falha ao registrar água')
       setAmountMl(previous)
       setError(extractErrorMessage(err))
     } finally {
@@ -121,16 +114,18 @@ export default function HydrationWidget() {
 
   async function reset() {
     if (isUpdating) return
+    const day = toLocalIsoDate()
+    if (day !== today) { setToday(day); return }
     const previous = amountMl
-    setAmountMl(0)
     setIsUpdating(true)
     setError(null)
     try {
-      const updated = await habitsService.resetWater(today)
+      const updated = await habitsService.resetWater(day)
+      pendingKey.current = null
+      setAmountMl(updated.water_ml)
       applyToHistory(updated)
-      cache(0)
     } catch (err) {
-      console.error('[hydration] falha ao zerar água', err)
+      console.error('[hydration] falha ao zerar água')
       setAmountMl(previous)
       setError(extractErrorMessage(err))
     } finally {
@@ -151,13 +146,13 @@ export default function HydrationWidget() {
         <div className="flex items-center">
           <button
             type="button"
-            onClick={() =>
-              notificationService.sendLocalNotification('Lembrete de hidratação', {
-                body: `Você registrou ${amountMl.toLocaleString('pt-BR')} de ${goalMl.toLocaleString('pt-BR')} ml hoje.`,
-              })
-            }
-            title="Lembrete de hidratação no dispositivo"
-            aria-label="Enviar lembrete de hidratação"
+            onClick={async () => {
+              if (!user || !(await notificationService.sendLocalNotification(user.id))) {
+                setError('Para receber lembretes locais, verifique a permissão em Configurações.')
+              }
+            }}
+            title="Enviar aviso local agora"
+            aria-label="Enviar aviso local agora"
             className={ICON_BUTTON}
           >
             <Bell className="h-3.5 w-3.5" strokeWidth={2} aria-hidden="true" />
@@ -190,7 +185,7 @@ export default function HydrationWidget() {
         role="progressbar"
         aria-valuemin={0}
         aria-valuemax={goalMl}
-        aria-valuenow={amountMl}
+        aria-valuenow={Math.min(amountMl, goalMl)}
         aria-label="Água consumida hoje"
       >
         <div

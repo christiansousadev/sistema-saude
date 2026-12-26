@@ -20,8 +20,10 @@ export async function getTodayHabit(date: string = toLocalIsoDate()): Promise<Da
 export async function incrementWater(
   increment_ml = 250,
   date: string = toLocalIsoDate(),
+  request_id: string = crypto.randomUUID(),
 ): Promise<DailyHabitResponse> {
   const { data } = await api.post<DailyHabitResponse>('/habits/water/increment', {
+    request_id,
     increment_ml,
     date,
   })

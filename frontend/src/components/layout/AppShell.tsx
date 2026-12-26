@@ -1,6 +1,6 @@
 'use client'
 
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import Link from 'next/link'
 import { useRouter } from 'next/navigation'
 import {
@@ -33,6 +33,25 @@ import DoctorShareModal from '@/components/ui/DoctorShareModal'
 const GROUP_ACTIONS = 'Ações rápidas'
 const GROUP_NAVIGATION = 'Ir para'
 const GROUP_ACCOUNT = 'Conta'
+
+function subscribeConnectivity(update: () => void) {
+  window.addEventListener('online', update)
+  window.addEventListener('offline', update)
+  return () => {
+    window.removeEventListener('online', update)
+    window.removeEventListener('offline', update)
+  }
+}
+
+function ConnectionNotice() {
+  const online = useSyncExternalStore(subscribeConnectivity, () => navigator.onLine, () => true)
+  if (online) return null
+  return (
+    <div role="alert" className="sticky top-12 z-10 bg-alert-soft px-4 py-3 text-center text-sm text-alert lg:top-0 print:hidden">
+      Sem conexão. Para salvar, reconecte-se e aguarde a confirmação do sistema.
+    </div>
+  )
+}
 
 // RENDERIZA A CASCA AUTENTICADA: SIDEBAR, BARRA INFERIOR, COMMAND MENU E MODAIS GLOBAIS
 export default function AppShell({ children }: { children: React.ReactNode }) {
@@ -68,7 +87,9 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
   useEffect(() => {
     function handleKeyDown(event: KeyboardEvent) {
       if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'k') {
+        if (event.defaultPrevented || event.repeat || event.isComposing) return
         event.preventDefault()
+        if (document.querySelector('dialog[open]:not([data-command-menu])')) return
         setCommandGroup(null)
         setCommandOpen((current) => !current)
       }
@@ -86,7 +107,6 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
           `Água registrada: ${habit.water_ml.toLocaleString('pt-BR')} de ${habit.water_goal_ml.toLocaleString('pt-BR')} ml`,
         )
       } catch (error) {
-        console.error('[app-shell] falha ao registrar água', { amountMl, error })
         notify(extractErrorMessage(error), 'alert')
       }
     },
@@ -219,6 +239,12 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
 
   return (
     <div className="min-h-screen bg-surface-0 lg:flex">
+      <a
+        href="#conteudo-principal"
+        className="sr-only focus:not-sr-only focus:fixed focus:left-3 focus:top-3 focus:z-50 focus:rounded-control focus:bg-accent focus:px-4 focus:py-3 focus:text-on-accent"
+      >
+        Pular para o conteúdo principal
+      </a>
       <Sidebar
         onOpenCommandMenu={() => openCommandMenu()}
         onOpenAssistant={() => setAssistantOpen(true)}
@@ -255,8 +281,9 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
           </div>
         </header>
 
+        <ConnectionNotice />
         {/* padding inferior reserva a barra de navegação e a área de gestos no mobile */}
-        <main className="mx-auto w-full max-w-6xl flex-1 px-4 pb-[calc(6rem+env(safe-area-inset-bottom,0px))] pt-6 lg:px-8 lg:pb-10 lg:pt-8 print:p-0">
+        <main id="conteudo-principal" tabIndex={-1} className="mx-auto w-full max-w-6xl flex-1 scroll-mt-14 px-4 pb-[calc(6rem+env(safe-area-inset-bottom,0px))] pt-6 lg:px-8 lg:pb-10 lg:pt-8 print:p-0">
           {children}
         </main>
       </div>

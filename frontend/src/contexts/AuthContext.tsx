@@ -9,10 +9,9 @@ import {
   useState,
   type ReactNode,
 } from 'react'
-import { useRouter } from 'next/navigation'
-
-import api, { extractErrorMessage } from '@/lib/api'
-import { clearSessionCookie, isSessionLikelyValid } from '@/lib/auth'
+import axios from 'axios'
+import api, { ensureSession, extractErrorMessage, withSessionLock } from '@/lib/api'
+import { clearSessionCookie } from '@/lib/auth'
 import type { UserResponse } from '@/types'
 
 export interface RegisterPayload {
@@ -26,7 +25,7 @@ export interface RegisterPayload {
 interface AuthContextValue {
   user: UserResponse | null
   isLoading: boolean
-  login: (email: string, password: string, redirectTo?: string, totpCode?: string) => Promise<void>
+  login: (email: string, password: string, totpCode?: string) => Promise<void>
   register: (data: RegisterPayload) => Promise<void>
   logout: () => Promise<void>
   refreshUser: () => Promise<void>
@@ -34,139 +33,132 @@ interface AuthContextValue {
 
 const AuthContext = createContext<AuthContextValue | null>(null)
 
-// M-5a: intervalo de renovação automática do access token
-// Renova 2 minutos antes do access token de 15 min expirar
-const REFRESH_INTERVAL_MS = 13 * 60 * 1000 // 13 minutos
+function notifyOtherTabs() {
+  if (typeof BroadcastChannel === 'undefined') return
+  const channel = new BroadcastChannel('ss:account')
+  channel.postMessage('changed')
+  channel.close()
+}
 
 export function AuthProvider({ children }: { children: ReactNode }) {
   const [user, setUser] = useState<UserResponse | null>(null)
   const [isLoading, setIsLoading] = useState(true)
-  const router = useRouter()
-  const refreshTimer = useRef<ReturnType<typeof setInterval> | null>(null)
+  const [logoutError, setLogoutError] = useState<string | null>(null)
+  const generation = useRef(0)
 
-  /** M-5a: chama POST /auth/refresh silenciosamente para renovar o access token */
-  const silentRefresh = useCallback(async () => {
-    try {
-      await api.post('/auth/refresh')
-      // o servidor seta o novo access token e refresh token via cookies
-    } catch {
-      // refresh falhou — usuário precisa fazer login novamente
-      clearSessionCookie()
-      setUser(null)
-      if (refreshTimer.current) clearInterval(refreshTimer.current)
-      router.push('/login')
-    }
-  }, [router])
-
-  /** Inicia o timer de renovação automática */
-  const startRefreshTimer = useCallback(() => {
-    if (refreshTimer.current) clearInterval(refreshTimer.current)
-    refreshTimer.current = setInterval(silentRefresh, REFRESH_INTERVAL_MS)
-  }, [silentRefresh])
-
-  /** Para o timer de renovação */
-  const stopRefreshTimer = useCallback(() => {
-    if (refreshTimer.current) {
-      clearInterval(refreshTimer.current)
-      refreshTimer.current = null
-    }
+  const endSession = useCallback(() => {
+    generation.current += 1
+    clearSessionCookie()
+    setUser(null)
   }, [])
 
-  // RESTAURA SESSAO DO COOKIE AO INICIAR
   useEffect(() => {
-    const restore = async () => {
-      // S-1: verifica o cookie legível ss_session_exp antes de chamar /auth/me
-      // se o cookie não existir ou já expirou, tenta usar o refresh token antes de desistir
-      if (!isSessionLikelyValid()) {
-        // M-5a: access token expirado — tenta refresh silencioso
-        try {
-          await api.post('/auth/refresh')
-          // refresh funcionou — busca dados do usuário
-          const { data } = await api.get<UserResponse>('/auth/me')
-          setUser(data)
-          startRefreshTimer()
-        } catch {
-          // refresh também falhou — usuário não está logado
-          setIsLoading(false)
-        }
-        return
-      }
-
+    // convites médicos não dependem da sessão do titular
+    if (window.location.pathname.startsWith('/share/')) {
+      setIsLoading(false)
+      return
+    }
+    let live = true
+    const initial = generation.current
+    async function restore() {
       try {
-        // o cookie HttpOnly ss_access_token é enviado automaticamente (withCredentials)
+        await ensureSession()
         const { data } = await api.get<UserResponse>('/auth/me')
-        setUser(data)
-        // M-5a: inicia renovação automática
-        startRefreshTimer()
-      } catch {
-        // sessão inválida no servidor — limpa cookie de expiração no cliente
-        clearSessionCookie()
+        if (live && initial === generation.current) setUser(data)
+      } catch (error) {
+        if (live && initial === generation.current && axios.isAxiosError(error) && error.response?.status === 401) {
+          clearSessionCookie()
+        }
       } finally {
-        setIsLoading(false)
+        if (live) setIsLoading(false)
       }
     }
-    restore()
 
-    return () => stopRefreshTimer()
-  }, [startRefreshTimer, stopRefreshTimer])
+    void restore()
+    const channel = typeof BroadcastChannel === 'undefined' ? null : new BroadcastChannel('ss:account')
+    if (channel) channel.onmessage = () => window.location.reload()
+    const onPageShow = (event: PageTransitionEvent) => {
+      if (event.persisted) window.location.reload()
+    }
+    window.addEventListener('ss:session-ended', endSession)
+    window.addEventListener('pageshow', onPageShow)
+    return () => {
+      live = false
+      channel?.close()
+      window.removeEventListener('ss:session-ended', endSession)
+      window.removeEventListener('pageshow', onPageShow)
+    }
+  }, [endSession])
+
+  useEffect(() => {
+    if (!user) return
+    const active = generation.current
+    async function renew() {
+      if (document.hidden || active !== generation.current) return
+      try {
+        await ensureSession(120)
+      } catch (error) {
+        if (active === generation.current && axios.isAxiosError(error) && error.response?.status === 401) {
+          endSession()
+        }
+      }
+    }
+    const timer = setInterval(renew, 60_000)
+    document.addEventListener('visibilitychange', renew)
+    return () => {
+      clearInterval(timer)
+      document.removeEventListener('visibilitychange', renew)
+    }
+  }, [user, endSession])
 
   const refreshUser = useCallback(async () => {
+    const active = generation.current
     try {
-      const { data: me } = await api.get<UserResponse>('/auth/me')
-      setUser(me)
-    } catch {
-      // silencioso se deslogado
+      await ensureSession()
+      const { data } = await api.get<UserResponse>('/auth/me')
+      if (active === generation.current) setUser(data)
+    } catch (error) {
+      if (active === generation.current && axios.isAxiosError(error) && error.response?.status === 401) {
+        endSession()
+      }
     }
+  }, [endSession])
+
+  const login = useCallback(async (email: string, password: string, totpCode?: string) => {
+    await withSessionLock(async () => {
+      await api.post('/auth/login', { email, password, totp_code: totpCode || null })
+      const { data } = await api.get<UserResponse>('/auth/me')
+      generation.current += 1
+      setUser(data)
+      notifyOtherTabs()
+    })
   }, [])
 
-  const login = useCallback(
-    async (email: string, password: string, redirectTo?: string, totpCode?: string) => {
-      // S-1: o servidor define o cookie HttpOnly ss_access_token na resposta
-      // não precisamos extrair nem armazenar o token — o browser cuida disso
-      await api.post('/auth/login', {
-        email,
-        password,
-        totp_code: totpCode || null,
-      })
-      // busca os dados do usuário usando o cookie recém-definido
-      const { data: me } = await api.get<UserResponse>('/auth/me')
-      setUser(me)
-      // M-5a: inicia renovação automática após login
-      startRefreshTimer()
-      // só aceita destinos internos — evita open redirect via ?redirect=
-      const target = redirectTo && redirectTo.startsWith('/') && !redirectTo.startsWith('//')
-        ? redirectTo
-        : '/dashboard'
-      router.push(target)
-    },
-    [router, startRefreshTimer],
-  )
-
-  const register = useCallback(
-    async (payload: RegisterPayload) => {
-      await api.post<UserResponse>('/auth/register', payload)
-      await login(payload.email, payload.password)
-    },
-    [login],
-  )
+  const register = useCallback(async (payload: RegisterPayload) => {
+    await api.post<UserResponse>('/auth/register', payload)
+    await login(payload.email, payload.password)
+  }, [login])
 
   const logout = useCallback(async () => {
-    stopRefreshTimer()
+    setLogoutError(null)
     try {
-      // S-1: chama o endpoint de logout para que o servidor remova o cookie HttpOnly
-      // M-5a: o backend também revoga o refresh token do banco
-      await api.post('/auth/logout')
-    } catch {
-      // mesmo em erro, limpa o estado local
-    } finally {
-      clearSessionCookie()
-      setUser(null)
-      router.push('/login')
+      await withSessionLock(() => api.post('/auth/logout'))
+      endSession()
+      notifyOtherTabs()
+      window.location.replace('/login')
+    } catch (error) {
+      setLogoutError(extractErrorMessage(error, 'Não foi possível encerrar a sessão.'))
     }
-  }, [router, stopRefreshTimer])
+  }, [endSession])
 
   return (
     <AuthContext.Provider value={{ user, isLoading, login, register, logout, refreshUser }}>
+      {logoutError && (
+        <div role="alert" className="fixed inset-x-0 top-0 z-[100] bg-alert-soft p-4 text-center text-alert">
+          Sua sessão ainda pode estar ativa. {logoutError}{' '}
+          <button type="button" className="underline" onClick={logout}>Tentar sair novamente</button>
+        </div>
+      )}
       {children}
     </AuthContext.Provider>
   )

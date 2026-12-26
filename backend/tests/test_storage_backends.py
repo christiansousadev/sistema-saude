@@ -20,7 +20,8 @@ class FakeS3Client:
         self.objects: dict[tuple[str, str], tuple[bytes, str]] = {}
         self.presign_calls: list[dict] = []
 
-    def put_object(self, Bucket, Key, Body, ContentType):
+    def put_object(self, Bucket, Key, Body, ContentType, CacheControl):
+        assert CacheControl == "no-store"
         self.objects[(Bucket, Key)] = (Body, ContentType)
 
     def get_object(self, Bucket, Key):
@@ -208,7 +209,7 @@ def test_uploads_endpoint_serves_local_file_to_owner_only(client, auth_headers, 
     assert client.get("/uploads/physical/abc/foto.png", headers=auth_headers).status_code == 400
 
 
-def test_uploads_endpoint_lets_superadmin_read_any_file(client, test_user, db_session, local_backend):
+def test_uploads_endpoint_keeps_private_files_separate_from_administration(client, test_user, db_session, local_backend):
     relative = f"clinical/{test_user.id}/laudo.png"
     local_backend.save(relative, _png_bytes(), "image/png")
 
@@ -217,7 +218,7 @@ def test_uploads_endpoint_lets_superadmin_read_any_file(client, test_user, db_se
     db_session.commit()
     admin_headers = {"Cookie": f"ss_access_token={create_short_access_token(admin.email)}; ss_session_exp=9999999999"}
 
-    assert client.get(f"/uploads/{relative}", headers=admin_headers).status_code == 200
+    assert client.get(f"/uploads/{relative}", headers=admin_headers).status_code == 403
 
 
 def test_uploads_endpoint_redirects_to_presigned_url_on_s3(client, auth_headers, test_user, db_session, s3_backend):
@@ -288,7 +289,7 @@ def test_physical_upload_on_s3_runs_background_analysis_from_temp_copy(
         seen.update(existed=Path(absolute_path).is_file(), path=Path(absolute_path))
         return None
 
-    monkeypatch.setattr("app.api.endpoints.physical.ai_factory.analyze_physical_photo", fake_analyze)
+    monkeypatch.setattr("app.services.jobs.ai_factory.analyze_physical_photo", fake_analyze)
 
     res = client.post(
         "/api/v1/physical/",

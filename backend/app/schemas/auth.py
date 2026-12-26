@@ -1,37 +1,48 @@
-import logging
-import re
 from datetime import date, datetime, timedelta
-from typing import Literal
+from typing import Annotated, Literal
 
-from pydantic import BaseModel, EmailStr, Field, field_validator
+from pydantic import AfterValidator, BaseModel, EmailStr, Field, StringConstraints
+
+
+def _validate_birth(value: date) -> date:
+    if value > date.today() + timedelta(days=1) or value.year < 1900:
+        raise ValueError("data de nascimento inválida")
+    return value
+
+
+def _normalize_name(value: str) -> str:
+    name = " ".join(value.split())
+    if len(name) < 2:
+        raise ValueError("nome deve ter ao menos 2 caracteres")
+    return name
+
+
+def _validate_password(value: str) -> str:
+    if len(value) < 8 or not any("A" <= c <= "Z" for c in value) or not any("0" <= c <= "9" for c in value):
+        raise ValueError("use ao menos 8 caracteres, uma letra maiúscula e um número")
+    if len(value.encode()) > 72:
+        raise ValueError("a senha deve ter até 72 bytes")
+    return value
+
+
+PatientName = Annotated[str, StringConstraints(max_length=120), AfterValidator(_normalize_name)]
+BirthDate = Annotated[date, AfterValidator(_validate_birth)]
+NewPassword = Annotated[str, AfterValidator(_validate_password)]
+TotpCode = Annotated[str, StringConstraints(pattern=r"^[0-9]{6}$")]
 
 
 class UserRegister(BaseModel):
-    name: str
+    name: PatientName
     email: EmailStr
-    password: str
+    password: NewPassword
     height_cm: float | None = Field(default=None, ge=50, le=300)
-    birth_date: date | None = None
-
-    @field_validator("password")
-    @classmethod
-    def password_strength(cls, v: str) -> str:
-        errors = []
-        if len(v) < 8:
-            errors.append("ao menos 8 caracteres")
-        if not re.search(r"[A-Z]", v):
-            errors.append("ao menos uma letra maiúscula")
-        if not re.search(r"[0-9]", v):
-            errors.append("ao menos um número")
-        if errors:
-            raise ValueError("senha deve conter: " + ", ".join(errors))
-        return v
+    birth_date: BirthDate | None = None
 
 
 class UserLogin(BaseModel):
     email: EmailStr
     password: str
-    totp_code: str | None = None
+    totp_code: TotpCode | None = None
 
 
 class TokenResponse(BaseModel):
@@ -59,35 +70,25 @@ class UserResponse(BaseModel):
 
 
 class UserProfileUpdate(BaseModel):
-    """Atualização parcial do perfil: só os campos enviados são alterados; null limpa o dado opcional."""
-
-    name: str | None = Field(default=None, min_length=2, max_length=120)
-    # sexo biológico, usado na tmb e nas faixas de referência dos exames
+    name: PatientName | None = None
     sex: Literal["M", "F"] | None = None
     height_cm: float | None = Field(default=None, ge=50, le=300)
-    birth_date: date | None = None
+    birth_date: BirthDate | None = None
 
-    @field_validator("name")
-    @classmethod
-    def name_not_blank(cls, v: str | None) -> str | None:
-        if v is None:
-            return v
-        cleaned = " ".join(v.split())
-        if len(cleaned) < 2:
-            raise ValueError("nome deve ter ao menos 2 caracteres")
-        return cleaned
 
-    @field_validator("birth_date")
-    @classmethod
-    def birth_date_plausible(cls, v: date | None) -> date | None:
-        if v is None:
-            return v
-        # um dia de folga cobre usuários em fusos à frente do servidor
-        if v > date.today() + timedelta(days=1):
-            raise ValueError("data de nascimento no futuro")
-        if v.year < 1900:
-            raise ValueError("data de nascimento anterior a 1900")
-        return v
+class Reauthentication(BaseModel):
+    password: str
+    totp_code: TotpCode | None = None
+
+
+class RecoveryRequest(BaseModel):
+    email: EmailStr
+    recovery_code: str = Field(min_length=32, max_length=80)
+    new_password: NewPassword
+
+
+class RecoveryResponse(BaseModel):
+    recovery_code: str
 
 
 class User2FASetupResponse(BaseModel):
@@ -96,8 +97,9 @@ class User2FASetupResponse(BaseModel):
 
 
 class User2FAVerifyRequest(BaseModel):
-    code: str = Field(..., min_length=6, max_length=6)
+    code: TotpCode
 
 
 class User2FAStatusResponse(BaseModel):
     is_totp_enabled: bool
+    recovery_code: str | None = None

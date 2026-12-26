@@ -1,8 +1,10 @@
 import logging
 from datetime import datetime
-from typing import Annotated
+from typing import Annotated, Literal
+from uuid import UUID
 
-from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Request, UploadFile, status
+from fastapi import APIRouter, BackgroundTasks, Depends, File, Form, HTTPException, Query, Request, UploadFile, status
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.core.deps import CurrentUser
@@ -23,7 +25,7 @@ from app.schemas.clinical import (
     PanelSummary,
     SpecialtyItem,
 )
-from app.services import ai_factory, biomarker_catalog, storage
+from app.services import ai_factory, biomarker_catalog, clinical_review, storage
 from app.services.biomarker_catalog import SPECIALTIES, SPECIALTY_LABELS, UNMAPPED_SPECIALTY
 
 logger = logging.getLogger("audit.clinical")
@@ -31,103 +33,92 @@ logger = logging.getLogger("audit.clinical")
 router = APIRouter(prefix="/clinical", tags=["clinical"])
 
 
-# NORMALIZA OS MARCADORES DO EXAME SEM DERRUBAR A OPERACAO PRINCIPAL
-def _sync_results_safe(
-    db: Session,
-    record: ClinicalTest,
-    index: biomarker_catalog.CatalogIndex | None,
-    sex: str | None,
-) -> None:
-    if index is None:
-        return
-    try:
-        # savepoint isola a normalização: se falhar, o exame em si continua salvo
-        with db.begin_nested():
-            biomarker_catalog.sync_results_for_test(db, record, index, sex)
-    except Exception as exc:
-        logger.error({
-            "event": "biomarker_results_sync_error",
-            "record_id": record.id,
-            "user_id": record.user_id,
-            "error": str(exc),
-        })
-
-
-# CARREGA O CATALOGO ANTES DE QUALQUER ESCRITA, POIS O SEED INICIAL FAZ COMMIT
-def _load_index_safe(db: Session) -> biomarker_catalog.CatalogIndex | None:
-    try:
-        return biomarker_catalog.load_index(db)
-    except Exception as exc:
-        db.rollback()
-        logger.error({"event": "biomarker_catalog_load_error", "error": str(exc)})
-        return None
-
-
 # CRIA EXAME CLINICO COM EXTRACAO AUTOMATICA VIA IA
 @router.post("/", response_model=ClinicalResponse, status_code=status.HTTP_201_CREATED)
 @limiter.limit("15/minute")
 def create_clinical(
     request: Request,
+    background_tasks: BackgroundTasks,
     current_user: CurrentUser,
     db: Annotated[Session, Depends(get_db)],
     recorded_at: Annotated[datetime, Form()],
     notes: Annotated[str | None, Form()] = None,
     file: Annotated[UploadFile | None, File()] = None,
+    request_id: Annotated[UUID | None, Form()] = None,
 ):
     file_path: str | None = None
     extracted_data: dict | None = None
     extraction_engine = None
 
-    try:
-        catalog_index = _load_index_safe(db)
+    key = str(request_id) if request_id else None
+    owner_id = current_user.id
+    sex = current_user.sex
 
+    def existing_record():
+        return db.query(ClinicalTest).filter_by(user_id=owner_id, request_id=key).first()
+
+    queued = False
+    try:
+        if key and (existing := existing_record()):
+            return clinical_review.clinical_response(existing, sex)
         if file and file.filename:
             file_path = storage.save_upload(
-                file=file,
-                subfolder=f"clinical/{current_user.id}",
-                allowed_ext={".pdf", ".jpg", ".jpeg", ".png"},
+                file=file, subfolder=f"clinical/{owner_id}", allowed_ext={".pdf", ".jpg", ".jpeg", ".png"},
             )
-            # ocr precisa de arquivo em disco: com s3 o laudo é baixado para um temporário
-            with storage.local_copy(file_path) as absolute:
-                extracted_data, extraction_engine = ai_factory.extract_clinical_document(
-                    current_user.id, str(absolute), db
-                )
-
-        # inicia sempre como não validado — o usuário confirma via mapeamento manual
+            if key:
+                queued = True
+                extracted_data = {"engine": "manual", "status": "pending", "markers": []}
+            else:
+                with storage.local_copy(file_path) as absolute:
+                    raw, extraction_engine = ai_factory.extract_clinical_document(owner_id, str(absolute), db)
+                    extracted_data = clinical_review.prepare_extraction(raw)
         record = ClinicalTest(
-            user_id=current_user.id,
-            recorded_at=recorded_at,
-            file_path=file_path,
-            extracted_data=extracted_data,
-            extraction_engine=extraction_engine,
-            notes=notes,
-            is_validated=False,
+            user_id=owner_id, recorded_at=recorded_at, file_path=file_path,
+            extracted_data=extracted_data, extraction_engine=extraction_engine, notes=notes,
+            request_id=key, is_validated=False,
         )
         db.add(record)
         db.flush()
-        _sync_results_safe(db, record, catalog_index, current_user.sex)
+        if queued:
+            from app.services.jobs import enqueue_clinical, dispatch_pending
+            enqueue_clinical(db, record.id)
+        response = clinical_review.clinical_response(record, sex)
         db.commit()
-        db.refresh(record)
-
-        logger.info({
-            "event": "clinical_created",
-            "record_id": record.id,
-            "user_id": current_user.id,
-            "engine": str(extraction_engine),
-        })
-        return ClinicalResponse.model_validate(record)
-
-    except HTTPException:
-        raise
     except Exception as exc:
         db.rollback()
         if file_path:
             storage.delete_file(file_path)
-        logger.error({"event": "clinical_create_error", "user_id": current_user.id, "error": str(exc)})
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail="erro ao salvar exame clínico",
-        )
+        if isinstance(exc, HTTPException):
+            raise
+        if isinstance(exc, IntegrityError) and key and (existing := existing_record()):
+            return clinical_review.clinical_response(existing, sex)
+        logger.error({"event": "clinical_create_error", "user_id": owner_id, "error": type(exc).__name__})
+        raise HTTPException(status_code=500, detail="Erro ao salvar exame clínico.")
+
+    if queued:
+        background_tasks.add_task(dispatch_pending)
+    logger.info({"event": "clinical_created", "record_id": response.id, "user_id": owner_id})
+    return response
+
+
+def _matches(record: ClinicalResponse, query: str, state: str) -> bool:
+    markers = record.extracted_data.markers if record.extracted_data else []
+    if query:
+        term = biomarker_catalog.normalize_name(query)
+        index = biomarker_catalog.STATIC_INDEX
+        def matches(name: str) -> bool:
+            entry = index.get(index.resolve(name))
+            names = [name, entry.display_name, *entry.aliases] if entry else [name]
+            return any(term in biomarker_catalog.normalize_name(n) for n in names)
+        if not any(matches(m.name) for m in markers):
+            return False
+    if state == "pendentes":
+        return not record.is_validated
+    if state == "alertas":
+        return record.is_validated and any(m.status in ("alto", "baixo") for m in markers)
+    if state == "normais":
+        return record.is_validated and bool(markers) and all(m.status == "normal" for m in markers)
+    return True
 
 
 # LISTA EXAMES CLINICOS DO USUARIO
@@ -137,22 +128,33 @@ def list_clinical(
     db: Annotated[Session, Depends(get_db)],
     skip: int = Query(default=0, ge=0),
     limit: int = Query(default=20, ge=1, le=100),
+    q: str = Query(default="", max_length=120),
+    state: Literal["todos", "alertas", "normais", "pendentes"] = "todos",
+    validated_only: bool = False,
 ):
     try:
-        base_q = db.query(ClinicalTest).filter(ClinicalTest.user_id == current_user.id)
-        total = base_q.count()
-        items = (
-            base_q.order_by(ClinicalTest.recorded_at.desc())
-            .offset(skip)
-            .limit(limit)
-            .all()
-        )
-        return ClinicalListResponse(
-            total=total,
-            items=[ClinicalResponse.model_validate(i) for i in items],
-        )
+        query = db.query(ClinicalTest).filter(ClinicalTest.user_id == current_user.id)
+        if validated_only:
+            query = query.filter(ClinicalTest.is_validated.is_(True))
+        ordered = query.order_by(*clinical_review.clinical_order())
+        if not q.strip() and state == "todos":
+            rows = ordered.offset(skip).limit(limit).all()
+            return ClinicalListResponse(
+                total=query.count(), items=[clinical_review.clinical_response(r, current_user.sex) for r in rows],
+            )
+
+        # aplica a mesma interpretação de aliases e status inclusive a laudos antigos
+        total = 0
+        items = []
+        for record in ordered.yield_per(50):
+            item = clinical_review.clinical_response(record, current_user.sex)
+            if _matches(item, q, state):
+                if skip <= total < skip + limit:
+                    items.append(item)
+                total += 1
+        return ClinicalListResponse(total=total, items=items)
     except Exception as exc:
-        logger.error({"event": "clinical_list_error", "user_id": current_user.id, "error": str(exc)})
+        logger.error({"event": "clinical_list_error", "user_id": current_user.id, "error": type(exc).__name__})
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail="erro ao buscar exames",
@@ -193,8 +195,9 @@ def _load_grouped_results(
 
     rows = (
         db.query(BiomarkerResult)
-        .filter(BiomarkerResult.user_id == user_id)
-        .order_by(BiomarkerResult.measured_at.asc(), BiomarkerResult.id.asc())
+        .join(ClinicalTest, ClinicalTest.id == BiomarkerResult.clinical_test_id)
+        .filter(BiomarkerResult.user_id == user_id, ClinicalTest.user_id == user_id, ClinicalTest.is_validated.is_(True))
+        .order_by(BiomarkerResult.measured_at.asc(), ClinicalTest.recorded_at.asc(), ClinicalTest.id.asc(), BiomarkerResult.id.asc())
         .all()
     )
 
@@ -202,7 +205,11 @@ def _load_grouped_results(
     for row in rows:
         # analitos sem código agrupam pelo nome bruto, como antes do catálogo
         key = row.analyte_code or f"raw:{row.raw_name}"
-        grouped.setdefault(key, []).append(row)
+        unit = biomarker_catalog.unit_key(row.unit)
+        entry = index.get(row.analyte_code)
+        compatible = entry is not None and unit == biomarker_catalog.unit_key(entry.unit)
+        series = unit if compatible else f"isolated:{row.id}"
+        grouped.setdefault(f"{key}:{series}", []).append(row)
     return index, grouped
 
 
@@ -249,7 +256,7 @@ def get_biomarker_catalog(
     except HTTPException:
         raise
     except Exception as exc:
-        logger.error({"event": "biomarker_catalog_error", "user_id": current_user.id, "error": str(exc)})
+        logger.error({"event": "biomarker_catalog_error", "user_id": current_user.id, "error": type(exc).__name__})
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail="erro ao carregar catalogo de biomarcadores",
@@ -287,7 +294,7 @@ def get_clinical_panels(
                 analyte_code=latest.analyte_code,
                 name=entry.display_name if entry else latest.raw_name,
                 value=latest.value,
-                unit=latest.unit or (entry.unit if entry else ""),
+                unit=latest.unit,
                 reference_range=latest.reference_range,
                 ref_min=latest.ref_min,
                 ref_max=latest.ref_max,
@@ -323,7 +330,7 @@ def get_clinical_panels(
     except HTTPException:
         raise
     except Exception as exc:
-        logger.error({"event": "clinical_panels_error", "user_id": current_user.id, "error": str(exc)})
+        logger.error({"event": "clinical_panels_error", "user_id": current_user.id, "error": type(exc).__name__})
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail="erro ao carregar paineis clinicos",
@@ -350,9 +357,9 @@ def get_biomarker_timeline(
                 continue
 
             name = entry.display_name if entry else latest.raw_name
-            # mantém a última referência e unidade informadas pelo laboratório
-            reference = next((r.reference_range for r in reversed(rows) if r.reference_range), None)
-            unit = next((r.unit for r in reversed(rows) if r.unit), entry.unit if entry else "")
+            reference = latest.reference_range
+            unit = latest.unit
+            same_reference = all((r.ref_min, r.ref_max) == (latest.ref_min, latest.ref_max) for r in rows)
 
             items.append(BiomarkerTimelineItem(
                 name=name,
@@ -375,8 +382,8 @@ def get_biomarker_timeline(
                 analyte_code=latest.analyte_code,
                 specialty=specialty_key,
                 specialty_label=SPECIALTY_LABELS[specialty_key],
-                ref_min=latest.ref_min,
-                ref_max=latest.ref_max,
+                ref_min=latest.ref_min if same_reference else None,
+                ref_max=latest.ref_max if same_reference else None,
                 polarity=entry.polarity if entry else "in_range",
             ))
 
@@ -393,7 +400,7 @@ def get_biomarker_timeline(
     except HTTPException:
         raise
     except Exception as exc:
-        logger.error({"event": "biomarker_timeline_error", "user_id": current_user.id, "error": str(exc)})
+        logger.error({"event": "biomarker_timeline_error", "user_id": current_user.id, "error": type(exc).__name__})
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail="erro ao carregar historico de biomarcadores",
@@ -415,18 +422,26 @@ def get_clinical(
         )
         if not record:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="exame não encontrado")
-        return ClinicalResponse.model_validate(record)
+        return clinical_review.clinical_response(record, current_user.sex)
     except HTTPException:
         raise
     except Exception as exc:
-        logger.error({"event": "clinical_get_error", "record_id": record_id, "error": str(exc)})
+        logger.error({"event": "clinical_get_error", "record_id": record_id, "error": type(exc).__name__})
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail="erro ao buscar exame",
         )
 
 
-# ATUALIZA DADOS EXTRAIDOS DO EXAME VIA INSERCAO MANUAL
+# HISTÓRICO DA EXTRAÇÃO E REVISÕES DO PRÓPRIO TITULAR
+@router.get("/{record_id}/revisions")
+def get_clinical_revisions(record_id: int, current_user: CurrentUser, db: Annotated[Session, Depends(get_db)]):
+    record = db.query(ClinicalTest).filter_by(id=record_id, user_id=current_user.id).first()
+    if record is None:
+        raise HTTPException(status_code=404, detail="exame não encontrado")
+    return {"record_id": record.id, "revisions": clinical_review.history(record)}
+
+
 @router.patch("/{record_id}/data", response_model=ClinicalResponse)
 def patch_clinical_data(
     record_id: int,
@@ -435,34 +450,27 @@ def patch_clinical_data(
     db: Annotated[Session, Depends(get_db)],
 ):
     try:
-        catalog_index = _load_index_safe(db)
+        index = biomarker_catalog.load_index(db)
         record = (
             db.query(ClinicalTest)
             .filter(ClinicalTest.id == record_id, ClinicalTest.user_id == current_user.id)
-            .first()
+            .with_for_update().populate_existing().first()
         )
         if not record:
-            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="exame não encontrado")
-
-        # model_dump(mode="json") serializa date/etc antes de gravar no jsonb
-        record.extracted_data = payload.extracted_data.model_dump(mode="json")
-        if payload.notes is not None:
-            record.notes = payload.notes
-        # inserção manual confirma os dados
-        record.is_validated = True
-
+            raise HTTPException(status_code=404, detail="exame não encontrado")
+        clinical_review.apply_review(record, payload, current_user.id)
+        biomarker_catalog.sync_results_for_test(db, record, index, current_user.sex)
         db.flush()
-        _sync_results_safe(db, record, catalog_index, current_user.sex)
+        response = clinical_review.clinical_response(record, current_user.sex)
         db.commit()
-        db.refresh(record)
-        logger.info({"event": "clinical_data_updated", "record_id": record_id, "user_id": current_user.id, "validated": True})
-        return ClinicalResponse.model_validate(record)
+        logger.info({"event": "clinical_data_updated", "record_id": record_id, "revision": response.revision})
+        return response
 
     except HTTPException:
         raise
     except Exception as exc:
         db.rollback()
-        logger.error({"event": "clinical_data_update_error", "record_id": record_id, "error": str(exc)})
+        logger.error({"event": "clinical_data_update_error", "record_id": record_id, "error": type(exc).__name__})
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail="erro ao atualizar dados do exame",
@@ -473,6 +481,7 @@ def patch_clinical_data(
 @router.delete("/{record_id}", status_code=status.HTTP_204_NO_CONTENT)
 def delete_clinical(
     record_id: int,
+    background_tasks: BackgroundTasks,
     current_user: CurrentUser,
     db: Annotated[Session, Depends(get_db)],
 ):
@@ -485,18 +494,21 @@ def delete_clinical(
         if not record:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="exame não encontrado")
 
-        if record.file_path:
-            storage.delete_file(record.file_path)
-
+        relative = record.file_path
+        if relative:
+            from app.services.jobs import enqueue_delete, dispatch_pending
+            enqueue_delete(db, relative)
         db.delete(record)
         db.commit()
+        if relative:
+            background_tasks.add_task(dispatch_pending)
         logger.info({"event": "clinical_deleted", "record_id": record_id, "user_id": current_user.id})
 
     except HTTPException:
         raise
     except Exception as exc:
         db.rollback()
-        logger.error({"event": "clinical_delete_error", "record_id": record_id, "error": str(exc)})
+        logger.error({"event": "clinical_delete_error", "record_id": record_id, "error": type(exc).__name__})
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail="erro ao remover exame",

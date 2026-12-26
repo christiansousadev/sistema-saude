@@ -54,9 +54,8 @@ export default function HealthAssistantModal({ isOpen, onClose }: HealthAssistan
         // a saudação fixa não é contexto útil para o modelo
         conversation_history: messages.filter((m) => m !== GREETING).slice(-6),
       })
-      setMessages([...history, { role: 'assistant', content: res.reply }])
-    } catch (err) {
-      console.error('[assistant] falha ao enviar mensagem', err)
+      setMessages([...history, { role: 'assistant', content: [res.fallback_reason, res.reply].filter(Boolean).join('\n\n') }])
+    } catch {
       setMessages([
         ...history,
         { role: 'assistant', content: 'Não consegui responder agora. Tente enviar de novo em instantes.' },

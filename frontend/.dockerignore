@@ -8,3 +8,10 @@ yarn-error.log*
 .git
 .gitignore
 *.md
+
+.env*
+e2e/
+playwright.config.ts
+test-results/
+playwright-report/
+*.tsbuildinfo

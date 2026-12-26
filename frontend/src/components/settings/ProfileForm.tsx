@@ -93,7 +93,7 @@ export default function ProfileForm() {
       setSaved(true)
       setTimeout(() => setSaved(false), 3000)
     } catch (err) {
-      console.error('[profile] falha ao salvar perfil', err)
+      console.error('[profile] falha ao salvar perfil')
       setError(extractErrorMessage(err))
     } finally {
       setSaving(false)

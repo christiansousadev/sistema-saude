@@ -40,7 +40,7 @@ export function proxy(request: NextRequest) {
   if (!hasSession || sessionExpired) {
     const loginUrl = new URL('/login', request.url)
     // preserva o destino original para redirecionar após o login
-    loginUrl.searchParams.set('redirect', pathname)
+    loginUrl.searchParams.set('redirect', pathname + request.nextUrl.search)
     return NextResponse.redirect(loginUrl)
   }
 

@@ -1,73 +1,91 @@
-name: CI - Sistema Saúde
-
+name: Validação
 on:
   push:
-    branches: [ "main", "master" ]
   pull_request:
-    branches: [ "main", "master" ]
+permissions:
+  contents: read
 
 jobs:
-  backend-tests:
-    name: Backend Lint & Tests (Python 3.12)
+  regressao:
     runs-on: ubuntu-latest
-
-    defaults:
-      run:
-        working-directory: ./backend
-
+    timeout-minutes: 60
+    env:
+      COMPOSE_PROJECT_NAME: saude-ci
+      APP_ENV: development
+      POSTGRES_USER: qa_only
+      POSTGRES_DB: saude_qa
+      NEXT_PUBLIC_API_URL: http://127.0.0.1:8000/api/v1
+      NEXT_PUBLIC_STORAGE_URL: http://127.0.0.1:8000/uploads
+      ALLOWED_ORIGINS: '["http://127.0.0.1:3000"]'
+      E2E_BASE_URL: http://127.0.0.1:3000
+      E2E_API_URL: http://127.0.0.1:8000/api/v1
+      NEXT_TELEMETRY_DISABLED: "1"
+      COMPOSE_ENV_FILES: .env.example
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Set up Python 3.12
-        uses: actions/setup-python@v5
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-          cache: "pip"
-
-      - name: Install system dependencies (libmagic)
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y libmagic1 libmagic-dev
-
-      - name: Install Python dependencies
-        run: |
-          python -m pip install --upgrade pip
-          pip install -r requirements.txt
-
-      - name: Run Pytest Test Suite
-        env:
-          APP_ENV: development
-          SECRET_KEY: ci-test-secret-key-64-characters-for-testing-purposes-antigravity
-          DATABASE_URL: sqlite:///:memory:
-        run: |
-          pytest tests/ -v
-
-  frontend-build:
-    name: Frontend Typecheck & Build (Node.js 20)
-    runs-on: ubuntu-latest
-
-    defaults:
-      run:
-        working-directory: ./frontend
-
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Set up Node.js 20
-        uses: actions/setup-node@v4
+          cache: pip
+          cache-dependency-path: backend/requirements-dev.txt
+      - uses: actions/setup-node@v4
         with:
-          node-version: 20
-          cache: "npm"
+          node-version: "22"
+          cache: npm
           cache-dependency-path: frontend/package-lock.json
-
-      - name: Install dependencies
-        run: npm ci
-
-      - name: TypeScript Typecheck & Next.js Build
-        env:
-          NEXT_PUBLIC_API_URL: http://localhost:8000/api/v1
-          NEXT_PUBLIC_STORAGE_URL: http://localhost:8000
+      - name: Preparar segredos temporários
         run: |
-          npm run build
+          for key in POSTGRES_PASSWORD SECRET_KEY ENCRYPTION_KEY RESTIC_PASSWORD; do
+            value=$(openssl rand -hex 32)
+            echo "::add-mask::$value"
+            echo "$key=$value" >> "$GITHUB_ENV"
+          done
+      - name: Backend e testes de regressão
+        working-directory: backend
+        run: |
+          python -m pip install -r requirements-dev.txt
+          python -m pip check
+          ruff check --select E9,F63,F7,F82 app scripts tests
+          python -m pytest -q --tb=short
+      - name: Interface
+        working-directory: frontend
+        run: |
+          npm ci
+          npm run typecheck
+          npx playwright install --with-deps chromium
+      - name: Construir imagens
+        run: |
+          docker compose config --quiet
+          DOMAIN=saude.example.org docker compose -f docker-compose.yml -f compose.production.yml config --format json | python ops/check_compose.py
+          docker compose -f docker-compose.yml -f compose.backup.yml build backend frontend backup
+      - name: Ensaiar migrações em banco descartável vazio
+        run: |
+          docker compose up -d --wait db redis
+          docker compose run --rm migrate
+          docker compose run --rm migrate alembic check
+          docker compose run --rm migrate alembic downgrade base
+          docker compose up -d --wait --wait-timeout 450
+      - name: PostgreSQL, anexos e navegador
+        run: |
+          docker compose exec -T backend python -m scripts.check_qa
+          python backend/scripts/smoke.py
+          npm --prefix frontend run test:e2e
+      - name: Recuperar cópia criptografada sem acesso à rede
+        run: |
+          docker compose -f docker-compose.yml -f compose.backup.yml run --rm backup once
+          docker compose -f docker-compose.yml -f compose.backup.yml run --rm restore-test
+      - name: Inventário e contrato da versão
+        run: |
+          mkdir -p evidence
+          docker compose exec -T backend pip list --format=json > evidence/python.json
+          docker compose exec -T backend python -c 'from app.main import app; import json; print(json.dumps(app.openapi()))' > evidence/openapi.json
+          npm --prefix frontend sbom --sbom-format cyclonedx > evidence/frontend.json
+          docker compose images --format json > evidence/images.json
+          git rev-parse HEAD > evidence/revision
+      - uses: actions/upload-artifact@v4
+        with:
+          name: evidence
+          path: evidence/
+          retention-days: 14
+      - if: always()
+        run: docker compose -f docker-compose.yml -f compose.backup.yml down -v --remove-orphans

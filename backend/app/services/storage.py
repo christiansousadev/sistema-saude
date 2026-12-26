@@ -1,3 +1,4 @@
+import io
 import logging
 import tempfile
 import uuid
@@ -162,6 +163,7 @@ class S3Storage(StorageBackend):
             Key=self.key_for(relative),
             Body=content,
             ContentType=content_type,
+            CacheControl="no-store",
         )
 
     def read(self, relative: str) -> bytes:
@@ -315,6 +317,24 @@ def save_upload(
 
     # valida o conteúdo real do arquivo (M-7)
     _validate_mime(content, suffix)
+    try:
+        if suffix == ".pdf":
+            import pypdfium2 as pdfium
+            with pdfium.PdfDocument(content) as pdf:
+                if len(pdf) > settings.MAX_PDF_PAGES:
+                    raise HTTPException(413, "limite de páginas do PDF excedido")
+                if not len(pdf):
+                    raise HTTPException(422, "PDF sem páginas")
+        else:
+            from PIL import Image
+            with Image.open(io.BytesIO(content)) as img:
+                if img.width * img.height > settings.MAX_IMAGE_PIXELS or getattr(img, "n_frames", 1) > 1:
+                    raise HTTPException(413, "imagem excede os limites de resolução ou quadros")
+                img.verify()
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise HTTPException(415, "documento inválido ou protegido") from exc
 
     # nome aleatório: o nome original nunca vira chave de storage
     relative = f"{subfolder}/{uuid.uuid4().hex}{suffix}"
@@ -325,15 +345,25 @@ def save_upload(
         logger.info({"event": "storage_saved", "backend": backend.name, "path": relative, "bytes": len(content)})
         return relative
     except Exception as exc:
+        delete_file(relative)
         logger.error({"event": "storage_write_error", "backend": backend.name, "path": relative, "error": str(exc)})
         raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="falha ao gravar arquivo")
 
 
-# REMOVE O ARQUIVO DO BACKEND ATIVO; FALHA E REGISTRADA, NUNCA PROPAGADA
+# COMPENSA UMA GRAVAÇÃO PARCIAL E DELEGA FALHAS À FILA
 def delete_file(relative: str) -> None:
-    backend = get_storage()
     try:
-        backend.delete(relative)
-        logger.info({"event": "storage_deleted", "backend": backend.name, "path": relative})
-    except Exception as exc:
-        logger.error({"event": "storage_delete_error", "backend": backend.name, "path": relative, "error": str(exc)})
+        get_storage().delete(relative)
+        logger.info({"event": "storage_deleted"})
+    except Exception:
+        from app.db import session
+        from app.services.jobs import enqueue_delete
+
+        try:
+            with session.SessionLocal() as db:
+                enqueue_delete(db, relative)
+                db.commit()
+            logger.warning({"event": "storage_delete_deferred"})
+        except Exception:
+            # a reconciliação inventaria objetos sem referência após perda simultânea
+            logger.error({"event": "storage_reconciliation_required"})

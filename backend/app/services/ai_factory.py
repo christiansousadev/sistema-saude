@@ -1,79 +1,62 @@
+import hashlib
+import json
 import logging
+from typing import Any, Callable
 
 from sqlalchemy.orm import Session
 
-from app.db.models import ApiConfiguration, EngineMode
+from app.db.models import EngineMode
+from app.services import cv_service, llm_service
+from app.services.ai_configuration import active_config
 
 logger = logging.getLogger("audit.ai_factory")
 
 
-# BUSCA CONFIGURACAO ATIVA DO USUARIO
-def _get_active_config(user_id: int, db: Session) -> ApiConfiguration | None:
-    try:
-        return (
-            db.query(ApiConfiguration)
-            .filter(
-                ApiConfiguration.user_id == user_id,
-                ApiConfiguration.is_active.is_(True),
-            )
-            .order_by(ApiConfiguration.updated_at.desc())
-            .first()
-        )
-    except Exception as exc:
-        logger.error({"event": "factory_config_error", "user_id": user_id, "error": str(exc)})
-        return None
+def provider_scope(config) -> str:
+    # não inclui a chave, permite sua rotação com o mesmo destino
+    if config is None or config.engine_mode != EngineMode.LLM:
+        return "local"
+    params = [config.id, config.provider_id, config.base_url, config.model_name]
+    return hashlib.sha256(json.dumps(params).encode()).hexdigest()
 
 
-# DECIDE E ACIONA O MOTOR DE ANALISE DE FOTO FISICA
-def analyze_physical_photo(user_id: int, absolute_path: str, db: Session) -> dict | None:
-    config = _get_active_config(user_id, db)
-
-    if config is None or config.engine_mode == EngineMode.LOCAL:
-        logger.info({"event": "factory_route", "user_id": user_id, "engine": "local_cv"})
+def _run(
+    user_id: int,
+    path: str,
+    db: Session,
+    local: Callable[[str], dict],
+    remote: Callable[..., dict],
+) -> tuple[dict[str, Any], EngineMode]:
+    config = active_config(db, user_id)
+    wants_llm = bool(config and config.engine_mode == EngineMode.LLM)
+    info = getattr(db, "info", {})
+    changed = "provider_scope" in info and info["provider_scope"] != provider_scope(config)
+    if wants_llm and not changed:
         try:
-            from app.services import cv_service
-            return cv_service.analyze_physical_photo(absolute_path)
+            result = remote(path, config)
+            result["requested_engine"] = "llm"
+            return result, EngineMode.LLM
         except Exception as exc:
-            logger.error({"event": "factory_cv_error", "error": str(exc)})
-            return None
-
-    logger.info({"event": "factory_route", "user_id": user_id, "engine": "llm", "model": config.model_name})
+            logger.warning({"event": "factory_llm_fallback", "type": type(exc).__name__, "user_id": user_id})
     try:
-        from app.services import llm_service
-        return llm_service.analyze_physical_photo(absolute_path, config)
+        result = local(path)
     except Exception as exc:
-        logger.error({"event": "factory_llm_error", "error": str(exc)})
-        # degrada para local se llm falhar
-        logger.warning({"event": "factory_fallback_to_cv", "user_id": user_id})
-        try:
-            from app.services import cv_service
-            return cv_service.analyze_physical_photo(absolute_path)
-        except Exception:
-            return None
+        logger.warning({"event": "factory_manual_review", "type": type(exc).__name__, "user_id": user_id})
+        result = {"engine": "local_cv", "status": "manual_review_required",
+                  "fallback_reason": "Não foi possível ler o arquivo. Revise o original."}
+    result["requested_engine"] = "llm" if wants_llm else "local_cv"
+    if wants_llm:
+        reason = "Modelo indisponível ou resposta inválida. Foi usada a análise local."
+        if changed:
+            reason = "Configuração de IA alterada durante a espera. Foi usada a análise local."
+        result["fallback_reason"] = " ".join([reason, result.get("fallback_reason", "")]).strip()
+    return result, EngineMode.LOCAL
 
 
-# DECIDE E ACIONA O MOTOR DE EXTRACAO DE EXAME CLINICO
-def extract_clinical_document(user_id: int, absolute_path: str, db: Session) -> tuple[dict | None, EngineMode]:
-    config = _get_active_config(user_id, db)
+def analyze_physical_photo(user_id: int, absolute_path: str, db: Session) -> dict:
+    result, _ = _run(user_id, absolute_path, db, cv_service.analyze_physical_photo, llm_service.analyze_physical_photo)
+    return result
 
-    if config is None or config.engine_mode == EngineMode.LOCAL:
-        logger.info({"event": "factory_route", "user_id": user_id, "engine": "local_cv"})
-        try:
-            from app.services import cv_service
-            return cv_service.extract_clinical_document(absolute_path), EngineMode.LOCAL
-        except Exception as exc:
-            logger.error({"event": "factory_cv_error", "error": str(exc)})
-            return None, EngineMode.LOCAL
 
-    logger.info({"event": "factory_route", "user_id": user_id, "engine": "llm", "model": config.model_name})
-    try:
-        from app.services import llm_service
-        return llm_service.extract_clinical_document(absolute_path, config), EngineMode.LLM
-    except Exception as exc:
-        logger.error({"event": "factory_llm_error", "error": str(exc)})
-        logger.warning({"event": "factory_fallback_to_cv", "user_id": user_id})
-        try:
-            from app.services import cv_service
-            return cv_service.extract_clinical_document(absolute_path), EngineMode.LOCAL
-        except Exception:
-            return None, EngineMode.LOCAL
+def extract_clinical_document(user_id: int, absolute_path: str, db: Session) -> tuple[dict, EngineMode]:
+    return _run(user_id, absolute_path, db, cv_service.extract_clinical_document, llm_service.extract_clinical_document)

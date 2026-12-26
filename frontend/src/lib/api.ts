@@ -1,60 +1,80 @@
-import axios, { AxiosError, type AxiosResponse, type InternalAxiosRequestConfig } from 'axios'
+import axios, { type AxiosResponse } from 'axios'
+import { clearSessionCookie, getSessionExpiry } from '@/lib/auth'
 
-/**
- * S-1: O token JWT agora é transportado via cookie HttpOnly (ss_access_token).
- * O browser envia o cookie automaticamente em todas as requisições same-site.
- * withCredentials: true garante que cookies são enviados em requisições cross-origin
- * (necessário para dev local: localhost:3000 → localhost:8000).
- */
 const api = axios.create({
   baseURL: process.env.NEXT_PUBLIC_API_URL ?? 'http://localhost:8000/api/v1',
   timeout: 20_000,
   headers: { 'Content-Type': 'application/json' },
-  // envia cookies em requisições cross-origin (dev: porta 3000 → 8000)
   withCredentials: true,
 })
 
-// AJUSTA CONTENT-TYPE PARA MULTIPART
-api.interceptors.request.use(
-  (config: InternalAxiosRequestConfig) => {
-    // deixa o browser definir o Content-Type com boundary para multipart
-    if (config.data instanceof FormData) {
-      delete config.headers['Content-Type']
+const DIRECT = new Set(['/auth/login', '/auth/register', '/auth/refresh', '/auth/logout', '/auth/me', '/auth/recovery/reset'])
+
+function privateRoute(url: string | undefined) {
+  return Boolean(url && !DIRECT.has(url) && !url.startsWith('/public/'))
+}
+
+let pendingRefresh: Promise<void> | undefined
+
+export async function withSessionLock<T>(action: () => Promise<T>): Promise<T> {
+  if (typeof navigator !== 'undefined' && navigator.locks) {
+    return await navigator.locks.request('sistema-saude:session', action)
+  }
+  return action()
+}
+
+// a aba que obtiver o bloqueio relê a validade já atualizada pelas outras abas
+export function ensureSession(seconds = 30): Promise<void> {
+  const fresh = () => (getSessionExpiry() ?? 0) > Date.now() / 1000 + seconds
+  if (fresh()) return Promise.resolve()
+  if (!pendingRefresh) {
+    pendingRefresh = withSessionLock(async () => {
+      if (!fresh()) await api.post('/auth/refresh')
+    }).finally(() => { pendingRefresh = undefined })
+  }
+  return pendingRefresh
+}
+
+function notifyExpired() {
+  clearSessionCookie()
+  window.dispatchEvent(new Event('ss:session-ended'))
+}
+
+// renova antes de iniciar uma gravação. nunca reenvia automaticamente o formulário
+api.interceptors.request.use(async (config) => {
+  if (typeof window !== 'undefined' && privateRoute(config.url)) {
+    try {
+      await ensureSession()
+    } catch (error) {
+      if (axios.isAxiosError(error) && error.response?.status === 401) notifyExpired()
+      throw error
     }
-    return config
-  },
-  (error: unknown) => Promise.reject(error),
-)
+  }
+  if (typeof FormData !== 'undefined' && config.data instanceof FormData) {
+    config.headers.delete('Content-Type')
+  }
+  return config
+})
 
-// rotas de sessão já têm tratamento próprio no AuthContext (silentRefresh/restore) —
-// deixar o interceptor redirecionar essas também gera corrida entre router.push e reload completo
-const _SESSION_ROUTES = ['/auth/refresh', '/auth/me']
-
-// TRATA RESPOSTAS DE ERRO GLOBALMENTE
 api.interceptors.response.use(
   (response: AxiosResponse) => response,
-  (error: AxiosError) => {
-    const url = error.config?.url ?? ''
-    const isSessionRoute = _SESSION_ROUTES.some((route) => url.includes(route))
-
-    if (error.response?.status === 401 && !isSessionRoute) {
-      // sessão expirada ou inválida em uma chamada de negócio → redireciona para login
-      // o cookie HttpOnly é removido pelo servidor no logout
-      if (typeof window !== 'undefined') {
-        window.location.replace('/login')
-      }
+  (error: unknown) => {
+    if (typeof window !== 'undefined' && axios.isAxiosError(error) &&
+      error.response?.status === 401 && privateRoute(error.config?.url)) {
+      notifyExpired()
     }
     return Promise.reject(error)
   },
 )
 
-// extrai a mensagem de erro do formato { detail: "..." } que o FastAPI retorna
 export function extractErrorMessage(error: unknown, fallback = 'erro inesperado'): string {
   if (axios.isAxiosError(error)) {
-    const data = error.response?.data as { detail?: string | { msg: string }[] } | undefined
+    if (!error.response) return 'Sem resposta do servidor. Verifique a conexão e tente novamente.'
+    if (error.response.status === 429) return 'Muitas tentativas. Aguarde um pouco antes de tentar novamente.'
+    const data = error.response.data as { detail?: string | { msg: string }[] } | undefined
     if (typeof data?.detail === 'string') return data.detail
     if (Array.isArray(data?.detail)) return data.detail.map((d) => d.msg).join(', ')
-    return error.message ?? fallback
+    return fallback
   }
   if (error instanceof Error) return error.message
   return fallback

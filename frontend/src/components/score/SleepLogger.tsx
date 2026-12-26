@@ -1,6 +1,8 @@
 'use client'
 
 import { type FormEvent, useEffect, useState } from 'react'
+import { toLocalIsoDate } from '@/lib/dates'
+import { useLocalDay } from '@/lib/hooks/useLocalDay'
 import { Moon } from 'lucide-react'
 
 import { extractErrorMessage } from '@/lib/api'
@@ -18,6 +20,7 @@ const QUALITY_LABELS = ['Péssimo', 'Ruim', 'Regular', 'Bom', 'Ótimo']
 
 // FORMULARIO DE REGISTRO DA ULTIMA NOITE: DURACAO E QUALIDADE PERCEBIDA
 export default function SleepLogger({ onSaved }: SleepLoggerProps) {
+  const { today, setToday } = useLocalDay()
   const [hours, setHours] = useState('')
   const [minutes, setMinutes] = useState('')
   const [quality, setQuality] = useState<number | null>(null)
@@ -28,8 +31,13 @@ export default function SleepLogger({ onSaved }: SleepLoggerProps) {
   // pré-preenche com o que já foi registrado hoje
   useEffect(() => {
     let isMounted = true
+    setSavedMinutes(null)
+    setQuality(null)
+    setHours('')
+    setMinutes('')
+    setError(null)
     habitsService
-      .getTodayHabit()
+      .getTodayHabit(today)
       .then((habit) => {
         if (!isMounted || habit.sleep_minutes == null) return
         setSavedMinutes(habit.sleep_minutes)
@@ -37,14 +45,15 @@ export default function SleepLogger({ onSaved }: SleepLoggerProps) {
         setMinutes(String(habit.sleep_minutes % 60))
         setQuality(habit.sleep_quality ?? null)
       })
-      .catch((err) => console.error('[sleep-logger] falha ao carregar hábito do dia', err))
+      .catch((err) => console.error('[sleep-logger] falha ao carregar hábito do dia'))
     return () => {
       isMounted = false
     }
-  }, [])
+  }, [today])
 
   async function handleSubmit(event: FormEvent) {
     event.preventDefault()
+    if (today !== toLocalIsoDate()) { setToday(toLocalIsoDate()); return }
     setError(null)
 
     const total = (Number(hours) || 0) * 60 + (Number(minutes) || 0)
@@ -60,10 +69,11 @@ export default function SleepLogger({ onSaved }: SleepLoggerProps) {
         sleep_minutes: total,
         ...(quality ? { sleep_quality: quality } : {}),
       })
+      if (today !== toLocalIsoDate()) return
       setSavedMinutes(total)
       onSaved()
     } catch (err) {
-      console.error('[sleep-logger] falha ao registrar sono', err)
+      console.error('[sleep-logger] falha ao registrar sono')
       setError(extractErrorMessage(err))
     } finally {
       setSaving(false)

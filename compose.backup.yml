@@ -1,0 +1,48 @@
+services:
+  backup:
+    build: ./ops
+    image: ${COMPOSE_PROJECT_NAME:-sistema-saude}-backup:local
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+    networks: [internal]
+    environment:
+      RESTIC_PASSWORD: ${RESTIC_PASSWORD:?Defina uma senha exclusiva para o cofre}
+      RESTIC_REPOSITORY: /vault
+      PGHOST: db
+      PGUSER: ${POSTGRES_USER}
+      PGDATABASE: ${POSTGRES_DB}
+      PGPASSWORD: ${POSTGRES_PASSWORD}
+      STORAGE_BACKEND: ${STORAGE_BACKEND:-local}
+      SECRET_KEY: ${SECRET_KEY}
+      ENCRYPTION_KEY: ${ENCRYPTION_KEY:-}
+      PREVIOUS_ENCRYPTION_KEYS: '${PREVIOUS_ENCRYPTION_KEYS:-[]}'
+    volumes:
+      - uploads_data:/uploads:ro
+      - ${BACKUP_DIR:-snapshots}:/vault
+    tmpfs:
+      - /work:mode=0711
+    healthcheck:
+      test: ["CMD-SHELL", "test -n \"$$(find /work -name last_ok -mmin -1500)\""]
+      interval: 5m
+      timeout: 5s
+      start_period: 30m
+      retries: 2
+
+  restore-test:
+    image: ${COMPOSE_PROJECT_NAME:-sistema-saude}-backup:local
+    pull_policy: never
+    profiles: [restore]
+    command: ["verify"]
+    network_mode: none
+    environment:
+      RESTIC_PASSWORD: ${RESTIC_PASSWORD:?Defina uma senha exclusiva para o cofre}
+      RESTIC_REPOSITORY: /vault
+    volumes:
+      - ${BACKUP_DIR:-snapshots}:/vault:ro
+    tmpfs:
+      - /work:mode=0711
+
+volumes:
+  snapshots:

@@ -11,33 +11,47 @@ export function getNotificationPermission(): NotificationPermission | 'unsupport
   return Notification.permission
 }
 
-// SOLICITA PERMISSAO DO USUARIO PARA ENVIO DE ALERTAS
-export async function requestNotificationPermission(): Promise<NotificationPermission> {
-  if (!isNotificationSupported()) return 'denied'
-  return await Notification.requestPermission()
+function preferenceKey(accountId: number) {
+  return `ss_notifications_${accountId}`
 }
 
-// ENVIA UMA NOTIFICACAO LOCAL IMEDIATA VIA SERVICE WORKER OU API NATIVA
-export async function sendLocalNotification(title: string, options?: NotificationOptions): Promise<boolean> {
-  if (!isNotificationSupported()) return false
-
-  let permission = Notification.permission
-  if (permission === 'default') {
-    permission = await Notification.requestPermission()
+export function isEnabled(accountId: number): boolean {
+  try {
+    return getNotificationPermission() === 'granted' && localStorage.getItem(preferenceKey(accountId)) === 'on'
+  } catch {
+    return false
   }
+}
 
-  if (permission !== 'granted') return false
+export async function setEnabled(accountId: number, enable: boolean): Promise<boolean> {
+  try {
+    if (!enable) {
+      localStorage.removeItem(preferenceKey(accountId))
+      return true
+    }
+    if (!isNotificationSupported()) return false
+    if (Notification.permission !== 'granted' && await Notification.requestPermission() !== 'granted') return false
+    localStorage.setItem(preferenceKey(accountId), 'on')
+    return true
+  } catch {
+    return false
+  }
+}
 
+// ENVIA NOTIFICACAO IMEDIATA SOMENTE COM AUTORIZACAO DO TITULAR
+export async function sendLocalNotification(accountId: number): Promise<boolean> {
+  if (!isEnabled(accountId)) return false
+  const title = 'Sistema Saúde'
   const defaultOptions: NotificationOptions = {
     icon: '/icon-192',
     badge: '/icon-192',
-    ...options,
+    body: 'Você tem um lembrete. Abra o aplicativo para conferir.',
   }
 
   // tenta disparar atraves do service worker ativo se disponivel
   if ('serviceWorker' in navigator) {
     try {
-      const reg = await navigator.serviceWorker.ready
+      const reg = await navigator.serviceWorker.getRegistration()
       if (reg && reg.showNotification) {
         await reg.showNotification(title, defaultOptions)
         return true

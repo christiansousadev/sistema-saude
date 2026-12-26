@@ -1,6 +1,6 @@
 'use client'
 
-import { type FormEvent, memo, useCallback, useState } from 'react'
+import { type FormEvent, memo, useCallback, useEffect, useRef, useState } from 'react'
 import Image from 'next/image'
 import { Camera, ImageOff, Scale, Trash2 } from 'lucide-react'
 
@@ -111,7 +111,7 @@ const RecordCard = memo(function RecordCard({
         <div className="flex gap-1.5 flex-shrink-0">
           {record.photo_path ? (
             <div className="relative h-16 w-16 overflow-hidden rounded-xl">
-              <Image
+              <Image unoptimized
                 src={getFileUrl(record.photo_path)}
                 alt="foto frontal"
                 fill
@@ -126,7 +126,7 @@ const RecordCard = memo(function RecordCard({
           )}
           {record.photo_back_path && (
             <div className="relative h-16 w-12 overflow-hidden rounded-xl border border-border-strong hidden sm:block" title="Costas">
-              <Image
+              <Image unoptimized
                 src={getFileUrl(record.photo_back_path)}
                 alt="foto costas"
                 fill
@@ -137,7 +137,7 @@ const RecordCard = memo(function RecordCard({
           )}
           {record.photo_side_path && (
             <div className="relative h-16 w-12 overflow-hidden rounded-xl border border-border-strong hidden sm:block" title="Perfil">
-              <Image
+              <Image unoptimized
                 src={getFileUrl(record.photo_side_path)}
                 alt="foto perfil"
                 fill
@@ -232,7 +232,13 @@ const RecordCard = memo(function RecordCard({
       </div>
 
       {/* M-3: análise ia renderizada pelo AiAnalysisCard ao invés de JSON bruto */}
-      {ai && <AiAnalysisCard data={ai} />}
+      {ai?.status === 'pending' ? (
+        <p role="status" className="text-xs text-text-2">Analisando a foto frontal…</p>
+      ) : ai?.status === 'failed' ? (
+        <p role="alert" className="text-xs text-warn">Não foi possível analisar a foto. A medição foi preservada.</p>
+      ) : ai?.status === 'manual_review_required' ? (
+        <p className="text-xs text-text-2">Foto salva para comparação. O modo local exige revisão manual.</p>
+      ) : ai ? <AiAnalysisCard data={ai} /> : null}
 
       {record.notes && (
         <p className="mt-2 text-xs text-text-3 italic">{record.notes}</p>
@@ -268,15 +274,18 @@ function NewMeasurementForm({
   const [showExtraPhotos, setShowExtraPhotos] = useState(false)
   const [submitting, setSubmitting] = useState(false)
   const [formError, setFormError] = useState<string | null>(null)
-  const [lastResult, setLastResult] = useState<PhysicalResponse | null>(null)
+  const operation = useRef<{ key: string; id: string } | null>(null)
+  const [savedMessage, setSavedMessage] = useState('')
 
   async function handleSubmit(e: FormEvent) {
     e.preventDefault()
     setFormError(null)
-    setLastResult(null)
+    if (submitting) return
+    setSavedMessage('')
     setSubmitting(true)
 
     const fd = new FormData()
+    fd.append('local_date', recordedAt.slice(0, 10))
     fd.append('recorded_at', new Date(recordedAt).toISOString())
     if (weightKg) fd.append('weight_kg', weightKg)
     if (bodyFatPct) fd.append('body_fat_pct', bodyFatPct)
@@ -293,8 +302,14 @@ function NewMeasurementForm({
     if (photoSide) fd.append('photo_side', photoSide)
 
     try {
+      const key = JSON.stringify([...fd].map(([name, val]) =>
+        [name, val instanceof File ? [val.name, val.size, val.lastModified] : val],
+      ))
+      if (operation.current?.key !== key) operation.current = { key, id: crypto.randomUUID() }
+      fd.set('request_id', operation.current.id)
       const created = await physicalService.createPhysical(fd)
-      setLastResult(created)
+      operation.current = null
+      setSavedMessage(created.photo_path ? 'Medição salva. Acompanhe a análise da foto frontal no histórico.' : 'Medição salva.')
       onCreated(created)
       setWeightKg('')
       setBodyFatPct('')
@@ -505,18 +520,7 @@ function NewMeasurementForm({
         </Button>
       </form>
 
-      {/* resultado da ia após salvar (M-3): AiAnalysisCard ao invés de JSON bruto */}
-      {lastResult?.ai_analysis && (
-        <div className="rounded-card border border-accent/30 bg-accent-soft p-4">
-          <p className="mb-2 text-xs font-semibold uppercase tracking-wider text-accent">
-            Resultado da análise de IA
-          </p>
-          <AiAnalysisCard
-            data={lastResult.ai_analysis as Record<string, unknown>}
-            defaultExpanded
-          />
-        </div>
-      )}
+      {savedMessage && <p role="status" className="text-sm text-ok">{savedMessage}</p>}
     </section>
   )
 }
@@ -544,6 +548,23 @@ export default function PhysicalPage() {
     fetcher: (skip, limit) => physicalService.listPhysical(skip, limit),
     pageSize: 20,
   })
+
+  const pending = pagination.items.filter((r) => r.ai_analysis?.status === 'pending').map((r) => r.id).join(',')
+  const updateItem = pagination.updateItem
+  useEffect(() => {
+    if (!pending) return
+    let active = true
+    let timer: ReturnType<typeof setTimeout>
+    async function poll() {
+      await Promise.allSettled(pending.split(',').map(async (value) => {
+        const result = await physicalService.getPhysical(Number(value))
+        if (active) updateItem((item) => item.id === result.id, () => result)
+      }))
+      if (active) timer = setTimeout(poll, 5000)
+    }
+    timer = setTimeout(poll, 2000)
+    return () => { active = false; clearTimeout(timer) }
+  }, [pending, updateItem])
 
   // identidade estável evita que RecordCard memoizado re-renderize à toa
   const handleCreated = useCallback(

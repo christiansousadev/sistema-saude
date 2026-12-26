@@ -70,7 +70,7 @@ export default function AdminPage() {
     listUsers()
       .then(setUsers)
       .catch((err) => {
-        console.error('[admin] falha ao listar usuários', err)
+        console.error('[admin] falha ao listar usuários')
         setError(extractErrorMessage(err, 'Erro ao carregar usuários'))
       })
       .finally(() => setLoading(false))

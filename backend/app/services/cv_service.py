@@ -1,10 +1,18 @@
-"""
-motor local de análise: usa Pillow para imagens e pdfplumber para documentos.
-plug-in point: substituir os stubs abaixo por modelos locais (YOLO, SAM, etc.)
-"""
+"""Leitura local de laudos com texto, páginas digitalizadas e imagens."""
 import logging
 import re
+from math import ceil
 from pathlib import Path
+from time import monotonic
+
+from PIL import Image, ImageOps
+
+from app.config import settings
+
+MAX_TEXT_CHARS = 100_000
+OCR_SECONDS = 35
+PDF_DPI = 170
+
 
 logger = logging.getLogger("audit.cv_service")
 
@@ -22,96 +30,97 @@ _MARKERS_CONFIG = [
     {"name": "Hemoglobina Glicada", "pattern": re.compile(r'(hba1c|hemoglobina\s*glicada).*?(\d+[.,]?\d*)', re.IGNORECASE)},
 ]
 
+
+def check_size(width: int, height: int) -> None:
+    if min(width, height) <= 0 or width * height > settings.MAX_IMAGE_PIXELS or max(width, height) > 12_000:
+        raise ValueError("imagem fora do limite de resolução")
+
+
+def _ocr(image: Image.Image, deadline: float) -> str:
+    import pytesseract
+
+    check_size(*image.size)
+    remaining = deadline - monotonic()
+    if remaining <= 0:
+        raise TimeoutError
+    return pytesseract.image_to_string(image, lang="por", timeout=min(remaining, 12))
+
+
 def _read_pdf_text(path: Path) -> str:
-    try:
-        import pdfplumber  # importação tardia para não quebrar se não instalado
+    import pdfplumber
 
-        with pdfplumber.open(str(path)) as pdf:
-            return "\n".join(p.extract_text() or "" for p in pdf.pages)
-    except ImportError:
-        logger.warning({"event": "cv_pdfplumber_missing"})
-        return ""
-    except Exception as exc:
-        logger.error({"event": "cv_pdf_read_error", "error": str(exc)})
-        return ""
-
-
-def _image_metadata(path: Path) -> dict:
-    try:
-        from PIL import Image
-
-        with Image.open(str(path)) as img:
-            return {"width": img.width, "height": img.height, "format": img.format}
-    except ImportError:
-        logger.warning({"event": "cv_pillow_missing"})
-        return {}
-    except Exception as exc:
-        logger.error({"event": "cv_image_read_error", "error": str(exc)})
-        return {}
+    deadline = monotonic() + OCR_SECONDS
+    output = []
+    total = 0
+    with pdfplumber.open(str(path)) as pdf:
+        if not 0 < len(pdf.pages) <= settings.MAX_PDF_PAGES:
+            raise ValueError("quantidade de páginas fora do limite")
+        for page in pdf.pages:
+            if monotonic() >= deadline:
+                raise TimeoutError
+            text = (page.extract_text() or "").strip()
+            if not text:
+                check_size(ceil(page.width * PDF_DPI / 72), ceil(page.height * PDF_DPI / 72))
+                with page.to_image(resolution=PDF_DPI).original as image:
+                    text = _ocr(image, deadline)
+            total += len(text)
+            if total > MAX_TEXT_CHARS:
+                raise ValueError("documento acima do limite de leitura")
+            output.append(text)
+            page.close()
+    return "\n".join(output)
 
 
-# ANALISA FOTO DE EVOLUCAO FISICA COM MOTOR LOCAL
+def document_text(path: Path) -> str:
+    if path.suffix.lower() == ".pdf":
+        return _read_pdf_text(path)
+    with Image.open(path) as source:
+        check_size(*source.size)
+        with ImageOps.exif_transpose(source) as image:
+            return _ocr(image, monotonic() + OCR_SECONDS)[:MAX_TEXT_CHARS]
+
+
 def analyze_physical_photo(absolute_path: str) -> dict:
-    path = Path(absolute_path)
-    if not path.exists():
-        logger.error({"event": "cv_file_not_found", "path": absolute_path})
-        return {"engine": "local_cv", "status": "file_not_found"}
-
-    metadata = _image_metadata(path)
-    logger.info({"event": "cv_physical_analyzed", "path": absolute_path})
-
-    # ponto de integração para modelo local de visão (ex: YOLO-pose, SAM)
+    with Image.open(absolute_path) as image:
+        check_size(*image.size)
+        metadata = {"width": image.width, "height": image.height, "format": image.format}
+        image.verify()
     return {
         "engine": "local_cv",
         "status": "manual_review_required",
         "image_metadata": metadata,
-        "note": "análise automática de composição corporal requer modelo local configurado",
+        "summary": "Foto registrada. O modo local permite comparação visual e revisão manual.",
     }
 
 
-# EXTRAI DADOS DE DOCUMENTO CLINICO COM MOTOR LOCAL
 def extract_clinical_document(absolute_path: str) -> dict:
-    path = Path(absolute_path)
-    if not path.exists():
-        logger.error({"event": "cv_file_not_found", "path": absolute_path})
-        return {"engine": "local_cv", "status": "file_not_found"}
-
-    suffix = path.suffix.lower()
-
-    if suffix == ".pdf":
-        text = _read_pdf_text(path)
-    else:
-        # imagem: tenta OCR via Pillow + pytesseract se disponível
-        try:
-            import pytesseract
-            from PIL import Image
-
-            with Image.open(str(path)) as img:
-                text = pytesseract.image_to_string(img, lang="por")
-        except ImportError:
-            logger.warning({"event": "cv_ocr_unavailable"})
-            text = ""
-        except Exception as exc:
-            logger.error({"event": "cv_ocr_error", "error": str(exc)})
-            text = ""
+    try:
+        text = document_text(Path(absolute_path))
+    except Exception as exc:
+        logger.warning({"event": "ocr_manual_review", "type": type(exc).__name__})
+        return {
+            "engine": "local_cv", "status": "manual_review_required", "markers": [],
+            "fallback_reason": "Não foi possível ler o arquivo dentro dos limites. Confira o original e preencha os resultados.",
+        }
 
     markers: list[dict] = []
     for marker_cfg in _MARKERS_CONFIG:
         match = marker_cfg["pattern"].search(text)
         if match:
-            value = match.group(2).replace(',', '.')
             markers.append({
                 "name": marker_cfg["name"],
-                "value": value,
+                "value": match.group(2).replace(",", "."),
                 "unit": "",
                 "reference_range": None,
-                "status": None
+                "status": None,
             })
 
-    logger.info({"event": "cv_clinical_extracted", "markers_found": len(markers)})
-    return {
+    result = {
         "engine": "local_cv",
-        "status": "extracted",
+        "status": "extracted" if markers else "manual_review_required",
         "raw_text_length": len(text),
         "markers": markers,
     }
+    if not markers:
+        result["fallback_reason"] = "Nenhum marcador reconhecido. Confira o documento e informe os valores manualmente."
+    return result

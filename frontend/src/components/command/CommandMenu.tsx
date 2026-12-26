@@ -1,6 +1,6 @@
 'use client'
 
-import { useEffect, useId, useMemo, useRef, useState } from 'react'
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { Search, type LucideIcon } from 'lucide-react'
 
 export interface CommandItem {
@@ -34,23 +34,22 @@ function normalize(text: string): string {
 export default function CommandMenu({ open, onClose, commands, initialGroup = null }: CommandMenuProps) {
   const dialogRef = useRef<HTMLDialogElement>(null)
   const inputRef = useRef<HTMLInputElement>(null)
+  const closeRef = useRef<HTMLButtonElement>(null)
   const listRef = useRef<HTMLDivElement>(null)
   const listId = useId()
   const [query, setQuery] = useState('')
   const [activeIndex, setActiveIndex] = useState(0)
 
   // sincroniza o estado react com o dialog nativo, que cuida de foco e esc
-  useEffect(() => {
+  useLayoutEffect(() => {
     const dialog = dialogRef.current
-    if (!dialog) return
-
-    if (open && !dialog.open) {
-      setQuery('')
-      setActiveIndex(0)
-      dialog.showModal()
-      inputRef.current?.focus()
-    } else if (!open && dialog.open) {
-      dialog.close()
+    if (!dialog || !open) return
+    setQuery('')
+    setActiveIndex(0)
+    dialog.showModal()
+    inputRef.current?.focus()
+    return () => {
+      if (dialog.open) dialog.close()
     }
   }, [open])
 
@@ -90,13 +89,17 @@ export default function CommandMenu({ open, onClose, commands, initialGroup = nu
     onClose()
     try {
       await command.run()
-    } catch (error) {
-      console.error('[command-menu] falha ao executar comando', { id: command.id, error })
+    } catch {
+      console.error('[command-menu] falha ao executar comando')
     }
   }
 
   function handleKeyDown(event: React.KeyboardEvent<HTMLInputElement>) {
-    if (event.key === 'ArrowDown') {
+    if (event.nativeEvent.isComposing) return
+    if (event.key === 'Tab') {
+      event.preventDefault()
+      closeRef.current?.focus()
+    } else if (event.key === 'ArrowDown') {
       event.preventDefault()
       setActiveIndex(flat.length ? (safeIndex + 1) % flat.length : 0)
     } else if (event.key === 'ArrowUp') {
@@ -117,8 +120,11 @@ export default function CommandMenu({ open, onClose, commands, initialGroup = nu
   return (
     <dialog
       ref={dialogRef}
+      data-command-menu
       aria-label="Busca e ações rápidas"
-      onClose={onClose}
+      onClose={event => {
+        if (open && !event.currentTarget.open) onClose()
+      }}
       onClick={(event) => {
         // clique no backdrop cai no próprio dialog, fora da caixa interna
         if (event.target === dialogRef.current) onClose()
@@ -148,9 +154,20 @@ export default function CommandMenu({ open, onClose, commands, initialGroup = nu
             onKeyDown={handleKeyDown}
             className="h-12 flex-1 bg-transparent text-sm text-text-1 placeholder:text-text-3 focus:outline-none"
           />
-          <kbd className="rounded border border-border-subtle px-1.5 py-0.5 font-mono text-[10px] text-text-3">
-            Esc
-          </kbd>
+          <button
+            type="button"
+            aria-label="Fechar busca"
+            className="flex h-11 min-w-11 items-center justify-center rounded-control text-text-2 hover:text-text-1"
+            ref={closeRef}
+            onClick={onClose}
+            onKeyDown={event => {
+              if (event.key !== 'Tab') return
+              event.preventDefault()
+              inputRef.current?.focus()
+            }}
+          >
+            <kbd className="rounded border border-border-subtle px-1.5 py-0.5 font-mono text-[10px]">Esc</kbd>
+          </button>
         </div>
 
         <div ref={listRef} id={listId} role="listbox" aria-label="Comandos" className="overflow-y-auto p-2">

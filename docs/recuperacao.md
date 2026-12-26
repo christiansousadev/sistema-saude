@@ -1,5 +1,7 @@
 # Recuperação com armazenamento local
 
+[Documentação](../README.md#documentação) · [Operação](operacao.md) · [Rotação de chaves](rotacao.md) · [Banco de dados](banco-de-dados.md)
+
 O perfil opcional usa PostgreSQL 16 e Restic em um volume próprio. Inclui o dump lógico, uploads, SECRET_KEY, ENCRYPTION_KEY e PREVIOUS_ENCRYPTION_KEYS. Trate o cofre e qualquer restauração como dados sensíveis. A senha do Restic deve ficar em um gerenciador separado, recuperável por outro operador. Sem ela a cópia é inutilizável. Guarde também a revisão das imagens e a configuração restante separadamente.
 
 ## Preparar e conferir

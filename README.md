@@ -1,16 +1,51 @@
 # Sistema Saúde
 
-Aplicação web para acompanhar exames, medidas físicas, hábitos, medicamentos, alimentação e treinos. A API desta revisão é a **4.1.0**. O histórico clínico é mantido pelo titular e requer revisão humana. As estimativas, tendências e pontuações não estabelecem diagnóstico.
+O Sistema Saúde reúne exames, medidas físicas e hábitos em um histórico pessoal. Você pode importar um laudo, revisar os valores extraídos, comparar resultados ao longo do tempo e preparar um relatório para a consulta.
 
-[Operação e implantação](docs/operacao.md) · [Backup e restauração](docs/recuperacao.md) · [Sessões e recuperação de conta](docs/sessoes.md) · [Rotação de chaves](docs/rotacao.md) · [CI](.github/workflows/ci.yml)
+[Instalação local](#instalação-local) · [Funcionalidades](#funcionalidades) · [Desenvolvimento e testes](#desenvolvimento-e-testes) · [Documentação](#documentação) · [API 4.1.0](docs/api.md)
 
-## Começar localmente
+O processamento de arquivos funciona localmente, sem chave de IA. A imagem da API inclui reconhecimento de texto (OCR) em português. Provedores externos são opcionais e dependem de configuração, autorização de envio e suporte do modelo ao tipo de arquivo.
 
-Use Docker com Compose v2 atualizado. Execute os comandos na raiz. Em uma instalação existente, preserve as variáveis e os volumes atuais e leia [o roteiro de atualização](docs/operacao.md) antes de aplicar migrações.
+> Revise os dados extraídos antes de confirmá-los. Tendências, estimativas e pontuações não estabelecem diagnóstico.
 
-1. Em uma instalação nova, copie `.env.example` para `.env`. Substitua POSTGRES_PASSWORD, SECRET_KEY e ENCRYPTION_KEY por valores independentes. Para cada um execute `python -c "import secrets; print(secrets.token_hex(32))"` em terminal privado. Não compartilhe o arquivo.
-2. Mantenha localhost em todas as URLs do ambiente local. Se usar outro endereço, altere NEXT_PUBLIC_API_URL, NEXT_PUBLIC_STORAGE_URL e ALLOWED_ORIGINS juntos e reconstrua o frontend. Cookies e imagens privadas precisam do mesmo host. Em produção use HTTPS e o arquivo de sobreposição documentado.
-3. Construa as imagens antes da primeira subida. O serviço migrate usa a imagem da API e termina depois de atualizar o esquema.
+## Funcionalidades
+
+| Área | O que você pode fazer |
+|---|---|
+| Exames e relatórios | Importar PDF ou imagem, inserir resultados manualmente, revisar rascunhos e consultar versões anteriores. Comparar biomarcadores com unidades compatíveis, filtrar por especialidade e imprimir o relatório. |
+| Evolução física | Acompanhar peso, composição e circunferências. Comparar fotos de frente, costas e perfil. A análise pode terminar após o cadastro. |
+| Hábitos e medicamentos | Registrar hidratação, sono e medicamentos. Os lembretes locais exigem permissão do navegador, dispositivo compatível e aplicação aberta. |
+| Alimentação e treinos | Estimar gasto energético, definir metas, registrar refeições e favoritos, acompanhar macronutrientes e relacionar o volume semanal de treino às medidas físicas. |
+| Vitalidade e assistente | Consultar a contribuição de cada área e a cobertura dos dados na pontuação. Dias sem registro salvo podem ser recalculados com as metas atuais. O assistente de IA é opcional. |
+| Conta e privacidade | Ativar autenticação em duas etapas, guardar um código de recuperação e revogar sessões. Compartilhar um relatório por convite temporário revogável com PIN e exportar os dados em ZIP, com anexos opcionais e inventário. |
+| Navegação | Usar o menu de comandos com `Ctrl+K` ou `Cmd+K`, navegar pelo teclado e instalar a aplicação como PWA. Sem conexão, a página de indisponibilidade preserva a privacidade dos registros. |
+
+## Instalação local
+
+Use Git e Docker com Compose v2 atualizado. Os passos abaixo são para uma **instalação nova**. Se já houver dados, preserve o `.env` e os volumes e siga o [roteiro de atualização](docs/operacao.md).
+
+### 1. Obtenha o projeto
+
+```sh
+git clone https://github.com/christiansousadev/sistema-saude.git
+cd sistema-saude
+```
+
+### 2. Configure o ambiente
+
+Copie [`.env.example`](.env.example) para `.env` na raiz. No PowerShell, use `Copy-Item .env.example .env`. No Linux ou macOS, use `cp .env.example .env`.
+
+Substitua `POSTGRES_PASSWORD`, `SECRET_KEY` e `ENCRYPTION_KEY` por **três valores diferentes**. Execute o comando abaixo uma vez por valor em um terminal privado. Guarde os segredos fora do Git.
+
+```sh
+docker run --rm python:3.12-slim python -c "import secrets; print(secrets.token_hex(32))"
+```
+
+Mantenha `localhost` nas URLs locais. Se mudar o endereço ou as portas, ajuste `NEXT_PUBLIC_API_URL`, `NEXT_PUBLIC_STORAGE_URL` e `ALLOWED_ORIGINS` em conjunto e reconstrua o frontend. Os cookies e as imagens privadas dependem do mesmo host. Consulte a [referência de configuração](docs/ambiente.md).
+
+### 3. Inicie os serviços
+
+Execute na raiz do projeto. O serviço `migrate` reutiliza a imagem do backend para atualizar o banco antes de a API iniciar.
 
 ```sh
 docker compose config --quiet
@@ -20,56 +55,44 @@ docker compose ps -a
 docker compose exec -T backend alembic check
 ```
 
-Abra [a interface](http://localhost:3000) e crie a conta de teste. A [prontidão](http://localhost:8000/ready) verifica dependências. O [OpenAPI gerado](http://localhost:8000/docs) apresenta os contratos da revisão em desenvolvimento. As telas de documentação ficam desabilitadas em produção. O Postgres é acessível no loopback na porta 5435 no ambiente local. O Redis é interno.
+O resultado esperado é `migrate` encerrado com código `0` e os serviços `db`, `redis`, `backend` e `frontend` saudáveis. A [verificação de prontidão](http://localhost:8000/ready) deve retornar `{"status":"ready"}`.
 
-Se ocorrer falha, confira `docker compose logs --tail 60 migrate backend` em terminal privado. Para parar use `docker compose stop`. Não remova os volumes de uma instalação com dados.
+### 4. Experimente com dados fictícios
 
-## Funcionalidades e limites
+1. Abra [localhost:3000/login](http://localhost:3000/login) e selecione **Criar conta**. O cadastro cria uma conta comum. Para administrar a instalação, veja [como criar o primeiro superadministrador](docs/execucao-e-testes.md#primeiro-superadministrador).
+2. Em **Clínico → Novo exame**, escolha um laudo fictício em PDF ou imagem, informe a data e selecione **Enviar e extrair dados**.
+3. Revise valores, unidades e intervalos de referência antes de confirmar. Abra **Relatório** para conferir os resultados e visualizar a impressão.
 
-| Área | Comportamento |
+Em desenvolvimento, explore a API pelo [Swagger UI](http://localhost:8000/docs). O PostgreSQL aceita conexões locais em `127.0.0.1:5435` e o Redis fica na rede interna. A documentação interativa fica desativada em produção.
+
+Se a inicialização falhar, consulte `docker compose logs --tail 60 migrate backend` em terminal privado. Para parar os serviços preservando os dados, use `docker compose stop`.
+
+## Desenvolvimento e testes
+
+| Componente | Tecnologias | Código |
+|---|---|---|
+| Interface | Node.js 22, Next.js 16, React 19, TypeScript e Tailwind CSS | [Páginas](frontend/src/app/), [componentes](frontend/src/components/) e [serviços](frontend/src/lib/) |
+| API | Python 3.12, FastAPI e SQLAlchemy | [Rotas](backend/app/api/endpoints/), [validação](backend/app/schemas/), [serviços](backend/app/services/) e [persistência](backend/app/db/) |
+| Dados | PostgreSQL 16, Alembic e Redis | [Migrações](backend/alembic/versions/) e [scripts operacionais](backend/scripts/) |
+| Infraestrutura | Docker Compose, Caddy e Restic | [Ambiente local](docker-compose.yml), [produção](compose.production.yml), [backup](compose.backup.yml) e [operação](ops/) |
+
+O [guia de execução e testes](docs/execucao-e-testes.md) detalha os pré-requisitos locais, os comandos do Pytest, a verificação de tipos, o build e os testes de navegador com Playwright.
+
+A [integração contínua](.github/workflows/ci.yml) verifica a aplicação, as imagens, as migrações e a restauração em ambiente temporário. Também gera o contrato OpenAPI e inventários por revisão. Para reproduzir os [testes integrados](docs/execucao-e-testes.md#ensaio-integrado-e-ci), use uma instalação descartável com banco `saude_qa` e um projeto Compose exclusivo. Os procedimentos de reversão e descarte de volumes da CI apagam dados.
+
+## Documentação
+
+| Objetivo | Guias |
 |---|---|
-| Conta e acesso | Cadastro, perfil, autenticação, renovação de sessão, revogação, segundo fator e código de recuperação que o titular precisa guardar antecipadamente. |
-| Exames | PDF, imagem ou cadastro manual. OCR local em português na imagem da API. Revise o resultado e confira unidade, intervalo e data antes de confirmar. O histórico guarda revisões e diferencia rascunhos. |
-| Análise pessoal | Catálogo de biomarcadores, tendências, painéis por especialidade, relatório para impressão e assistente opcional. Comparações consideram compatibilidade das unidades. O índice indica cobertura disponível. Dias sem snapshot usam metas atuais quando recalculados. |
-| Medidas | Peso, composição, circunferências e comparação visual de até três ângulos. Acesso aos anexos restrito ao titular. A tarefa de análise pode terminar depois do cadastro. |
-| Hábitos e medicamentos | Hidratação, sono, registros diários e medicação. Lembretes locais dependem de permissão, dispositivo compatível e aplicação em execução. |
-| Nutrição | Calculadora de gasto energético, metas, diário de refeições, macronutrientes e favoritos. É possível cadastrar refeição e favorito na mesma gravação. |
-| Treinos | Exercícios, sessões e séries, volume semanal e relações com medidas físicas. |
-| Compartilhamento | Consulta por convite temporário e PIN revogável. Exporte os próprios dados em ZIP, confira o inventário e escolha incluir anexos quando necessário. |
-| Navegação | Menu de comandos, telas responsivas, suporte a teclado e instalação como PWA. Sem rede, a aplicação informa a indisponibilidade. Não mantenha dados de saúde em um dispositivo compartilhado. |
+| Configurar e testar | [Ambiente](docs/ambiente.md) · [Execução local e testes](docs/execucao-e-testes.md) |
+| Entender o funcionamento e integrar clientes | [Arquitetura](docs/arquitetura.md) · [Referência da API](docs/api.md) |
+| Desenvolver funcionalidades | [Frontend](docs/frontend.md) · [Backend](docs/backend.md) · [Banco de dados e migrações](docs/banco-de-dados.md) |
+| Proteger contas e dados | [Segurança](docs/seguranca.md) · [Sessões, recuperação de conta e convites](docs/sessoes.md) · [Rotação de chaves](docs/rotacao.md) |
+| Implantar, atualizar e restaurar | [Operação e implantação](docs/operacao.md) · [Backup e restauração](docs/recuperacao.md) |
+| Consultar a auditoria e as entregas | [Auditoria e checklist](docs/auditoria.md) · [Histórico](docs/historico.md) · [Arquivos por versão](docs/arquivos-por-versao.md) |
 
-Sem configuração de IA o processamento de arquivos é local. Recursos que exigem modelo externo dependem de configuração, credencial válida, confirmação do destino e capacidades do modelo. Confira o [roteiro de operadores](docs/operacao.md) antes de configurar um serviço externo. O armazenamento padrão usa volume local. A migração para S3 ou R2 é opcional e exige ensaio de recuperação próprio.
+Para produção, configure HTTPS e teste a restauração antes de receber dados reais. Os anexos ficam em volume local por padrão e o acesso é restrito ao titular. Usar S3 ou Cloudflare R2 exige migrar os objetos e validar sua recuperação separadamente.
 
-## Desenvolvimento e verificação
+## Licença
 
-- O backend usa Python 3.12, FastAPI, SQLAlchemy, Alembic e PostgreSQL 16. Os arquivos `backend/requirements.in` e `backend/requirements-dev.in` declaram dependências. As versões travadas estão nos respectivos arquivos .txt. Para atualizar, revise as entradas e gere ambos com `uv pip compile --universal --python-version 3.12 requirements.in -o requirements.txt` e o equivalente para requirements-dev.in.
-- A interface usa Node 22, Next.js, React, TypeScript e Tailwind. Instale pelo `frontend/package-lock.json`. As fontes vêm do pacote Geist. O serviço de produção usa o servidor standalone.
-- O workflow valida instalação, teste, montagem de imagens, migrações, integração, navegador e recuperação em ambiente temporário. Gera inventários de pacotes e imagens e o contrato OpenAPI por revisão. Consulte a execução na plataforma para saber o resultado publicado.
-
-Dentro de um ambiente virtual novo, na pasta backend, execute
-
-```sh
-python -m pip install -r requirements-dev.txt
-python -m pip check
-python -m pytest -q
-ruff check --select E9,F63,F7,F82 app scripts tests
-```
-
-Na pasta frontend, execute
-
-```sh
-npm ci
-npm run typecheck
-npm run build
-npx playwright install chromium
-```
-
-Em caso de timeout do processo de CSS no Turbopack no Windows, confira memória e espaço disponíveis. Para conferir a mesma árvore com Webpack, execute `npm run build -- --webpack`. A imagem Docker prepara os binários do Alpine antes da compilação e desliga a rede durante o build do Next.js.
-
-Para integração use uma **instalação descartável** com POSTGRES_DB=saude_qa, COMPOSE_PROJECT_NAME exclusivo, URLs de QA e credenciais geradas. Espelhe o [workflow](.github/workflows/ci.yml). Execute `python backend/scripts/smoke.py` na raiz e `npm --prefix frontend run test:e2e` com E2E_BASE_URL e E2E_API_URL no mesmo host das URLs usadas no build. Os testes criam contas sintéticas. Nunca rode o downgrade ou a remoção dos volumes da CI em uma instalação de usuário.
-
-## Estrutura e governança
-
-O código da API fica em `backend/app`, com rotas em `api/endpoints`, validação em `schemas`, domínio em `services` e persistência em `db`. As migrações ficam em `backend/alembic/versions`, os comandos operacionais em `backend/scripts`. As páginas ficam em `frontend/src/app`, componentes em `frontend/src/components`, serviços e utilitários em `frontend/src/lib`. A infraestrutura está nos arquivos Compose e em `ops`.
-
-Não há licença formal anexada a esta cópia. A menção histórica a MIT precisa ser confirmada pelo titular antes de distribuição.
+O repositório ainda não inclui um arquivo de licença.

@@ -1,5 +1,7 @@
 # Rotação da chave de cifragem
 
+[Documentação](../README.md#documentação) · [Segurança](seguranca.md) · [Backup e restauração](recuperacao.md) · [Sessões](sessoes.md)
+
 O comando percorre as credenciais dos provedores de IA e os segredos de autenticação em duas etapas, inclusive os que aguardam confirmação. Ele preserva as senhas, os códigos de recuperação, os PINs e as sessões. A chave de assinatura dos tokens é administrada separadamente.
 
 ## Preparação

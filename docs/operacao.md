@@ -1,5 +1,7 @@
 # Operação e entrega
 
+[Documentação](../README.md#documentação) · [Ambiente](ambiente.md) · [Banco de dados](banco-de-dados.md) · [Backup e restauração](recuperacao.md)
+
 ## Primeira instalação e atualização
 
 Use Docker Compose v2 com suporte a `!reset` e `!override`. Em uma instalação existente, preserve o nome do projeto, o banco e os volumes. Não substitua seu .env pelo exemplo. Compare os nomes das variáveis, valide as chaves antigas com [o roteiro de rotação](rotacao.md) e faça [uma recuperação de teste](recuperacao.md) antes de migrar. Não há acesso administrativo automático no cadastro.

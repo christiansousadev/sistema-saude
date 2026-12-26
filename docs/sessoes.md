@@ -1,5 +1,7 @@
 # Sessões, recuperação e compartilhamento
 
+[Documentação](../README.md#documentação) · [Segurança](seguranca.md) · [API](api.md) · [Rotação de chaves](rotacao.md)
+
 ## Como a revogação funciona
 
 Cada login cria uma família independente de renovações. O acesso dura 15 minutos e a renovação vale por sete dias a partir da última emissão. A API verifica a existência de uma renovação ativa na família e a versão da sessão da conta ao autorizar cada nova requisição. **A revogação de uma família invalida imediatamente os acessos vinculados**, mesmo antes do vencimento previsto no token. Uma operação já autorizada pode terminar.
